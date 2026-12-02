@@ -305,6 +305,7 @@ function makeDefaults(){
     groups:[{name:'默认',blocked:false},{name:STICKER_GROUP,blocked:false},{name:EMOJI_GROUP,blocked:false},{name:POKE_GROUP,blocked:false}],
     defaultGroupRemoved:false,  /* 用户在分组管理中主动删除「默认」分组后记住，后续不再自动补回 */
     ownGroups:{},  /* v115：专属字卡的内部子分组，按联系人 convId 独立存储，与公用分组完全隔离 */
+    inspOwnMigrated:false,  /* v123：老存档一次性迁移标记，用于给已存在的额外联系人补上专属灵感拾取分类 */
     cards:DEFAULT_WORDS.map((t,i)=>({id:uid(),text:t,image:null,group:'默认',createdAt:now-i,blocked:false}))
       .concat(EMOJI_TEXTS.map((t,i)=>({id:uid(),text:t,image:null,group:EMOJI_GROUP,createdAt:now-100-i,blocked:false})))
       .concat(POKE_TEXTS.map((t,i)=>({id:uid(),text:t,image:null,group:POKE_GROUP,createdAt:now-200-i,blocked:false}))),
@@ -366,7 +367,9 @@ function normalizeConversation(c,idx){
     color:safeColor(c&&c.color,type==='group'?'#9a7b95':'#8c8c8c'),
     members:type==='group'?normalizeMembers(c.members):[],
     messages:normalizeMessages(c&&c.messages),
-    unread:Math.max(0,Number(c&&c.unread)||0)
+    unread:Math.max(0,Number(c&&c.unread)||0),
+    /* v123：用户新增的联系人带独立灵感拾取分类；默认联系人不带该标记，行为与旧版完全一致 */
+    inspOwn:type==='single'&&!!(c&&c.inspOwn)
   };
 }
 function normalize(s){
@@ -378,7 +381,7 @@ function normalize(s){
   out.cards=Array.isArray(s.cards)?s.cards.filter(c=>c&&(c.text||c.image)).map(c=>({id:c.id||uid(),text:String(c.text||'表情包'),image:safeImageSrc(c.image),group:String(c.group||'默认'),createdAt:Number(c.createdAt)||Date.now(),blocked:!!c.blocked,owner:typeof c.owner==='string'&&c.owner?c.owner:null,cat:typeof c.cat==='string'&&c.cat?c.cat:null,subgroup:typeof c.subgroup==='string'&&c.subgroup?c.subgroup:'默认'})).filter(c=>c.text||c.image):clone(d.cards);
   const legacyEmoji=new Set(LEGACY_EMOJI_TEXTS);
   out.cards=out.cards.filter(c=>c.group!==EMOJI_GROUP||!legacyEmoji.has(c.text));
-  out.inspiration=Array.isArray(s.inspiration)?s.inspiration.filter(c=>c&&c.text&&String(c.text).trim()).map(c=>({id:c.id||uid(),text:String(c.text),createdAt:Number(c.createdAt)||Date.now()})):[];
+  out.inspiration=Array.isArray(s.inspiration)?s.inspiration.filter(c=>c&&c.text&&String(c.text).trim()).map(c=>({id:c.id||uid(),text:String(c.text),createdAt:Number(c.createdAt)||Date.now(),owner:typeof c.owner==='string'&&c.owner?c.owner:null})):[];
   /* 拼字词库：用户可编辑、数量不限；去重去空白、允许清空（运行时 spellText 用默认词库兜底）。
      一次性迁移：旧数据（无 spellLibVersion 标记）删掉 v24 默认词、补入新默认词，之后打标记，词库交由用户编辑。 */
   out.spellWords=Array.isArray(s.spellWords)?Array.from(new Set(s.spellWords.map(w=>String(w==null?'':w).trim()).filter(Boolean))):clone(d.spellWords);
@@ -474,6 +477,15 @@ function normalize(s){
   }
   if(!out.conversations.length)out.conversations=clone(d.conversations);
   if(Number(s.v||1)<3)out.conversations=out.conversations.filter(c=>c.type!=='group'||c.messages.length);
+  /* v123：老存档一次性补标记——已存在的额外联系人也拥有专属灵感拾取；只有一位联系人时保持旧行为 */
+  out.inspOwnMigrated=!!s.inspOwnMigrated;
+  if(!out.inspOwnMigrated){
+    const singles=out.conversations.filter(c=>c.type==='single');
+    if(singles.length>1)singles.slice(1).forEach(c=>{c.inspOwn=true;});
+    out.inspOwnMigrated=true;
+  }
+  /* v123：专属灵感拾取只属于仍存在且已开启该分类的单聊联系人；失效归属直接清除，不回流到公共池 */
+  out.inspiration=out.inspiration.filter(c=>!c.owner||out.conversations.some(x=>x.id===c.owner&&x.inspOwn));
   out.messages=[];
   const groupConv=out.conversations.find(c=>c.type==='group');
   if(groupConv)out.config.members=groupConv.members||[];
@@ -628,7 +640,7 @@ function flushSave(){
 function saveState(){clearTimeout(saveTimer);saveTimer=setTimeout(flushSave,100);}
 
 /* ----------------------------------------------------------- small pieces */
-const ui={screen:'conversations',convId:null,draft:'',draftConv:null,draftComposing:false,typing:false,typingConv:null,typingText:'正在输入',peek:new Set(),locatedId:null,selected:new Set(),filter:TEXT_MODULE,cardGroup:'全部',query:'',moveTargets:[],pendingConfirm:null,replyTimer:null,pendingReplyAt:0,pendingReplyForce:false,proTimer:null,nextProactiveAt:0,keepAliveTimer:null,wakeLock:null,wakeLockGen:0,toastTimer:null,recording:null,voiceAudio:null,voicePlayingId:null,profileTarget:null,contactDraft:null,editingContactId:null,chatFrom:null,longPressAt:0,lastPokeTap:0,cardImages:[],cssDraft:null,quizDraft:null,quizTimers:{},reactionTimers:{},quoteTarget:null,call:null,callTimer:null,callIncomingTimer:null,callConnectTimer:null,callAutoHangTimer:null,callMissTimer:null,callMiniDrag:null,plusOpen:false,calYear:0,calMonth:0,calDay:null,diaryEmoji:null,diaryStatus:null,diaryText:'',diaryTimer:null,diaryNextAt:0,letterDraft:null,letterTo:null,letterView:'list',letterActiveId:null,letterTimers:{},letterQuoteExpanded:false,keepAliveExampleAt:0,keepAliveExampleDue:0,ownConvId:null,ownFilter:TEXT_MODULE,ownGroup:'默认'};
+const ui={screen:'conversations',convId:null,draft:'',draftConv:null,draftComposing:false,typing:false,typingConv:null,typingText:'正在输入',peek:new Set(),locatedId:null,selected:new Set(),filter:TEXT_MODULE,cardGroup:'全部',query:'',moveTargets:[],pendingConfirm:null,replyTimer:null,pendingReplyAt:0,pendingReplyForce:false,proTimer:null,nextProactiveAt:0,keepAliveTimer:null,wakeLock:null,wakeLockGen:0,toastTimer:null,recording:null,voiceAudio:null,voicePlayingId:null,profileTarget:null,contactDraft:null,editingContactId:null,chatFrom:null,longPressAt:0,lastPokeTap:0,cardImages:[],cssDraft:null,quizDraft:null,quizTimers:{},reactionTimers:{},quoteTarget:null,call:null,callTimer:null,callIncomingTimer:null,callConnectTimer:null,callAutoHangTimer:null,callMissTimer:null,callMiniDrag:null,plusOpen:false,calYear:0,calMonth:0,calDay:null,diaryEmoji:null,diaryStatus:null,diaryText:'',diaryTimer:null,diaryNextAt:0,letterDraft:null,letterTo:null,letterView:'list',letterActiveId:null,letterTimers:{},letterQuoteExpanded:false,keepAliveExampleAt:0,keepAliveExampleDue:0,ownConvId:null,ownFilter:TEXT_MODULE,ownGroup:'默认',inspFilter:'global'};
 /* 通话：纯装饰，无任何采集能力；来电/接通时刻与挂断时刻纯随机，接通/拒接固定各 50%，无开关、无人为干预 */
 const CALL_REJECT_REASONS=[
   '对方正在忙，暂时无法接听',
@@ -1198,6 +1210,18 @@ function randomMember(conv){
 /* v111：回复字卡池 = 公用字卡（owner 为空）+ 当前联系人自己的专属字卡（owner===convId）。
    其他联系人的专属字卡一律不进池；convId 无效时退化为只用公用字卡，保持旧行为。 */
 function replyOwnerId(convId){return convById(convId)?convId:null;}
+/* v123：只有用户新增的联系人（inspOwn）才有专属灵感拾取分类；
+   未新增联系人时不存在任何专属分类，全部逻辑与旧版一致。 */
+function inspirationOwnerId(convId){
+  const conv=convById(convId);
+  return conv&&conv.type==='single'&&conv.inspOwn?conv.id:null;
+}
+function ownInspirationConvs(){return (state.conversations||[]).filter(c=>c.type==='single'&&c.inspOwn);}
+/* 专属联系人只用自己分类里的灵感；其余（含默认联系人、群聊与无效会话）继续只用公共灵感 */
+function inspirationPool(convId){
+  const owner=inspirationOwnerId(convId);
+  return (state.inspiration||[]).filter(c=>c&&String(c.text||'').trim()&&(owner?c.owner===owner:!c.owner));
+}
 function cardPoolParts(convId){
   const blocked=new Set(state.groups.filter(g=>g.blocked).map(g=>g.name));
   const ownId=replyOwnerId(convId);
@@ -1205,7 +1229,7 @@ function cardPoolParts(convId){
   const cards=state.cards.filter(c=>
     (!c.owner||c.owner===ownId)&&!c.blocked&&c.group!==POKE_GROUP&&c.group!==STICKER_GROUP&&
     !blocked.has(c.group)&&!(c.owner&&c.image)&&(!c.image||c.text));
-  const insp=(state.inspiration||[]).filter(c=>c&&String(c.text||'').trim()).map(c=>({text:String(c.text),image:null}));
+  const insp=inspirationPool(convId).map(c=>({text:String(c.text),image:null}));
   return {cards:cards,insp:insp};
 }
 function cardPool(convId){
@@ -1372,7 +1396,7 @@ function systemDiaryText(convId){
   const spell=!!state.config.spellEnabled;
   /* v111：按联系人取字卡池，专属小记只用公用卡 + 该联系人自己的专属卡 */
   const cards=cardPool(convId);
-  const insp=(state.inspiration||[]).filter(c=>c&&String(c.text||'').trim());
+  const insp=inspirationPool(convId);
   const pool=[];
   if(cards.length)pool.push(()=>{const p=cards[Math.floor(Math.random()*cards.length)];return String(p.text||'').trim();});
   if(spell)pool.push(()=>spellText());
@@ -1515,7 +1539,7 @@ function ensureNotifyPermission(){return requestNotificationPermission();}
 function registerSW(){
   if(!('serviceWorker' in navigator))return Promise.resolve(null);
   if(swReg)return Promise.resolve(swReg);
-  return navigator.serviceWorker.register('./sw.js?v=121',{scope:'./'})
+  return navigator.serviceWorker.register('./sw.js?v=123',{scope:'./'})
     .then(reg=>{swReg=reg;syncSWConfig();syncPeriodic();return reg;})
     .catch(()=>null);
 }
@@ -2197,14 +2221,15 @@ function inspirationSegments(text){
   return raw.split(/[\s，。！？；、：,.!?;:~～\r\n]+/).map(s=>s.trim()).filter(s=>s&&!isFillerSegment(s));
 }
 // 每条消息 15% 概率判定；命中后完全随机抽一段，内容相同不重复收录
-function captureInspiration(text){
+function captureInspiration(text,convId){
   if(Math.random()*100>=INSPIRATION_RATE)return false;
   const segs=inspirationSegments(text);
   if(!segs.length)return false;
   const picked=segs[Math.floor(Math.random()*segs.length)];
   const list=state.inspiration||(state.inspiration=[]);
   if(list.some(c=>c.text===picked))return false;
-  list.push({id:uid(),text:picked,createdAt:Date.now()});
+  /* 专属联系人说的话只进他自己的灵感拾取分类；其余保持原有公共灵感库（owner 为空） */
+  list.push({id:uid(),text:picked,createdAt:Date.now(),owner:inspirationOwnerId(convId)});
   saveState();
   return true;
 }
@@ -2213,7 +2238,7 @@ function addUserMessage(text,convId){
   const quoteTarget=ui.quoteTarget&&ui.quoteTarget.convId===conv.id?ui.quoteTarget:null;
   const msg={id:uid(),role:'user',text:text,ts:Date.now(),received:true,read:false,memberId:null,quote:quoteTarget?quoteTarget.text:null,quoteId:quoteTarget&&quoteTarget.id||null};
   convMessages(conv).push(msg);
-  captureInspiration(text);
+  captureInspiration(text,conv.id);
   maybeSystemReaction(msg.id,conv.id);
   ui.quoteTarget=null;ui.peek.clear();
   const old=$('#draft');if(old){old.value='';if(!ui.draftComposing)autoGrow(old);}
@@ -2864,10 +2889,20 @@ function renderOwnCards(){
   renderCardList();
 }
 function renderInspiration(){
-  const list=(state.inspiration||[]).slice().sort((a,b)=>b.createdAt-a.createdAt);
+  /* v123：未新增联系人时完全保持旧界面；新增后顶部才出现公共与每位联系人的专属灵感拾取分类 */
+  const convs=ownInspirationConvs();
+  if(ui.inspFilter!=='global'&&!convs.some(c=>c.id===ui.inspFilter))ui.inspFilter='global';
+  const scoped=ui.inspFilter==='global'?null:convById(ui.inspFilter);
+  const scopedName=scoped?(scoped.name||'对方'):'';
+  const list=inspirationPool(ui.inspFilter).slice().sort((a,b)=>b.createdAt-a.createdAt);
+  const chips=convs.length?'<div class="subbar"><div class="chip-row">'+
+    '<button class="chip '+(ui.inspFilter==='global'?'active':'')+'" data-act="insp-filter" data-id="global">公共灵感拾取</button>'+
+    convs.map(c=>'<button class="chip '+(ui.inspFilter===c.id?'active':'')+'" data-act="insp-filter" data-id="'+esc(c.id)+'">【'+esc(c.name||'对方')+'的专属灵感拾取】</button>').join('')+
+    '</div></div>':'';
+  const hint=scoped?('这里只保存「'+esc(scopedName)+'」的专属灵感拾取；与「'+esc(scopedName)+'」对话时系统只会使用这里的灵感拾取，不会使用公共或其他联系人的内容'):'系统从你发送的消息里随机拾取的完整语句，会自动用于回复';
   $('#screen-inspiration').innerHTML=
-    topbar('灵感拾取')+
-    '<div class="insp-hint">'+ic('bulb',15)+'<span>系统从你发送的消息里随机拾取的完整语句，会自动用于回复</span></div>'+
+    topbar('灵感拾取')+chips+
+    '<div class="insp-hint">'+ic('bulb',15)+'<span>'+hint+'</span></div>'+
     '<div class="card-list insp-list">'+(list.length?list.map(c=>
       '<div class="card-row">'+
         '<span class="insp-icon">'+ic('bulb',15)+'</span>'+
@@ -3230,7 +3265,7 @@ function letterReplyTexts(convId){
   /* v111：写给某位联系人的信，回信只用公用字卡 + 他的专属字卡，不用别人的 */
   const ownId=replyOwnerId(convId);
   const cards=state.cards.filter(c=>(!c.owner||c.owner===ownId)&&!c.blocked&&!c.image&&c.text&&c.group!==POKE_GROUP&&c.group!==STICKER_GROUP&&c.group!==EMOJI_GROUP&&!blocked.has(c.group)).map(c=>String(c.text).trim()).filter(Boolean);
-  const insp=(state.inspiration||[]).map(c=>String(c&&c.text||'').trim()).filter(Boolean);
+  const insp=inspirationPool(convId).map(c=>String(c&&c.text||'').trim()).filter(Boolean);
   const words=(state.spellWords&&state.spellWords.length?state.spellWords:DEFAULT_SPELL_WORDS).map(w=>String(w||'').trim()).filter(Boolean);
   const pools={card:cards,insp:insp,spell:words};
   const sources=Object.keys(pools).filter(k=>pools[k].length);
@@ -3585,11 +3620,35 @@ function parseImportJSON(data){
     return data.cards.map(c=>typeof c==='string'?{text:c,group:'默认'}:{text:c.text,group:c.group||'默认',image:c.image||null});
   }
   const out=[];
+  /* 只接受字卡、拍一拍文案与 emoji；状态/签名/自我介绍等一律不导入 */
+  const ignored=new Set(['状态','个性签名','自我介绍','签名']);
   const push=(arr,group)=>{
     if(!Array.isArray(arr))return;
     arr.forEach(t=>{const s=String(t==null?'':t).trim();if(s)out.push({text:s,group:group});});
   };
-  push(data.customReplies,'默认');
+  /* 分组版 JSON：customReplies 是所有字卡的平铺列表，真实分组只在 customReplyGroups 里。
+     先按组名建立「字卡文字 → 分组」索引，让平铺列表里的每张卡落到文件自带的分组；
+     只出现在平铺列表、不属于任何有效分组的卡仍进「默认」，保持旧文件行为不变。 */
+  const groupByText=new Map();
+  if(Array.isArray(data.customReplyGroups)){
+    data.customReplyGroups.forEach(g=>{
+      if(!g||!g.name||g.disabled)return;
+      const name=String(g.name).trim()||'默认';
+      if(ignored.has(name))return;
+      const items=Array.isArray(g.items)?g.items:(Array.isArray(g.cards)?g.cards:[]);
+      items.forEach(t=>{
+        const s=String(t==null?'':t).trim();
+        if(s&&!groupByText.has(s))groupByText.set(s,name);
+      });
+    });
+  }
+  if(Array.isArray(data.customReplies)){
+    data.customReplies.forEach(t=>{
+      const s=String(t==null?'':t).trim();
+      if(s)out.push({text:s,group:groupByText.get(s)||'默认'});
+    });
+  }
+  /* 分组内可能存在平铺列表未收录的卡，仍按原逻辑逐组补充（重复项由 addCards 统一去重） */
   if(Array.isArray(data.customReplyGroups)){
     data.customReplyGroups.forEach(g=>{
       if(!g||!g.name||g.disabled)return;
@@ -3602,8 +3661,6 @@ function parseImportJSON(data){
     data.cards.forEach(c=>out.push(typeof c==='string'?{text:c,group:'默认'}:{text:c.text,group:c.group||'默认',image:c.image||null}));
   }
   if(Array.isArray(data))data.forEach(c=>out.push(typeof c==='string'?{text:c,group:'默认'}:{text:c.text,group:c.group||'默认',image:c.image||null}));
-  /* 只接受字卡、拍一拍文案与 emoji；状态/签名/自我介绍等一律不导入 */
-  const ignored=new Set(['状态','个性签名','自我介绍','签名']);
   return out.filter(c=>!ignored.has(String(c.group||'').trim()));
 }
 /* v110：在专属字卡库里导入时，忽略文件自带分组，全部落到当前联系人的专属归属
@@ -3760,7 +3817,7 @@ const ACTIONS={
       }
     }else{
       if((state.conversations||[]).filter(c=>c.type!=='group').length>=3){toast('最多添加 3 位联系人');return;}
-      conv=normalizeConversation({id:uid(),type:'single',name:otherName,avatar:d.otherAvatar,color:ACCENTS[(state.conversations||[]).length%ACCENTS.length],members:[],messages:[]});
+      conv=normalizeConversation({id:uid(),type:'single',name:otherName,avatar:d.otherAvatar,color:ACCENTS[(state.conversations||[]).length%ACCENTS.length],members:[],messages:[],inspOwn:true});
       (state.conversations||(state.conversations=[])).push(conv);
     }
     ui.convId=conv.id;syncConfigToConv(conv);
@@ -3770,7 +3827,7 @@ const ACTIONS={
     const id=t.dataset.id;
     if(!convById(id))return;
     if((state.conversations||[]).filter(c=>c.type!=='group').length<=1){toast('至少保留一个联系人');return;}
-    confirmBox('删除联系人','该联系人的对话记录、专属字卡与相关记录将被删除，确定继续？',()=>{
+    confirmBox('删除联系人','该联系人的对话记录、专属字卡、专属灵感拾取与相关记录将被删除，确定继续？',()=>{
       if(!purgeConversation(id))return;
       openContactsPanel();renderConversations();toast('已删除联系人');
     });
@@ -3979,6 +4036,7 @@ const ACTIONS={
     saveState();renderSpellLibrary();toast('已删除');
   },
   'inspiration-open':()=>go('inspiration'),
+  'insp-filter':t=>{ui.inspFilter=t.dataset.id||'global';renderCurrent();},
   'inspiration-edit':t=>openInspirationEditor(t.dataset.id),
   'inspiration-save':t=>{
     const box=t.closest('.modal-card'),ta=box&&$('[data-role=insp-input]',box);
@@ -4244,7 +4302,7 @@ const ACTIONS={
   },
   'card-import-json':()=>{
     closeModal();
-    alertBox('导入 JSON 字卡',(isOwnScreen()?'当前在专属字卡库，导入内容会全部归入当前联系人，不采用文件自带分组。':'')+'仅识别字卡、拍一拍文案与 emoji：customReplies 进默认分组、customReplyGroups 按组名分组、customPokes 进拍一拍文案、customEmojis 进 emoji；状态、签名、自我介绍及其他文案均不导入；同时兼容本应用导出的字卡 JSON。',()=>pickFile('.json,application/json',doImportCardsJSON));
+    alertBox('导入 JSON 字卡',(isOwnScreen()?'当前在专属字卡库，导入内容会全部归入当前联系人，不采用文件自带分组。':'')+'仅识别字卡、拍一拍文案与 emoji：customReplies 中属于 customReplyGroups 的字卡按文件自带组名分组、其余进默认分组，customPokes 进拍一拍文案、customEmojis 进 emoji；状态、签名、自我介绍及其他文案均不导入；同时兼容本应用导出的字卡 JSON。',()=>pickFile('.json,application/json',doImportCardsJSON));
   },
   'group-add':()=>{
     const box=$('.modal-card'),input=$('[data-role=new-group]',box),v=input?input.value.trim().slice(0,40):'';
@@ -4406,6 +4464,9 @@ function purgeConversation(id){
   const validContactGroups=new Set(state.cards.filter(c=>c.owner).map(c=>c.group));
   state.groups=(state.groups||[]).filter(g=>g.name!==oldGroup&&(!isContactGroup(g.name)||validContactGroups.has(g.name)));
   if(state.ownGroups)delete state.ownGroups[id];
+  /* v123：删除联系人时同步移除其专属灵感拾取，公共灵感与其他联系人的分类不受影响 */
+  state.inspiration=(state.inspiration||[]).filter(c=>c.owner!==id);
+  if(ui.inspFilter===id)ui.inspFilter='global';
   if(state.quizUnread)delete state.quizUnread[id];
   if(state.reactionUnread)delete state.reactionUnread[id];
   Object.keys(state.pendingReactions||{}).forEach(mid=>{
