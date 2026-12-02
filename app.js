@@ -760,6 +760,73 @@ function alertBox(title,text,onOk){
   ui.pendingConfirm=typeof onOk==='function'?onOk:null;
   showModal('<div class="modal-card small"><h3>'+esc(title)+'</h3><p>'+esc(text)+'</p><div class="modal-actions"><button class="btn primary" data-act="'+(ui.pendingConfirm?'confirm-yes':'modal-close')+'">知道了</button></div></div>');
 }
+/* v124：进入界面公告。点「我已知晓」后当前页面不再弹出；完全刷新或新开网页才会重新出现。 */
+const ANNOUNCEMENT_TEXT=[
+  '感谢大家对我制作的网站有非常大的期待',
+  '本意是想和我哥一起做一个专属的网站作为沟通渠道',
+  '但是有朋友建议我分享出来一起使用',
+  '所以“翻译”这个网站诞生了',
+  '此网站更推荐于已经有过其他网站使用经历的宝宝',
+  '并且须知，网站只是作为工具，即便是身为创作者也无法保证链接情况',
+  '同时网站并未开启任何侵犯隐私的权限',
+  '使用者的个人信息及聊天内容等等均储存在您的个人手机上，请勿担心信息流出',
+  '请按个人需求冷静使用，如果不合适直接退出使用即可，不要骂我',
+  '-------------------------------',
+  '部分均有借鉴老师',
+  '因为我不喜欢很繁琐的网站所以一切从简',
+  '灵感拾取借鉴【星叩】',
+  '情绪反应借鉴【星叩】',
+  '字卡及字卡文件格式、网站用途借鉴【milk】',
+  '还有其他的功能但是我实在没找到对应老师',
+  '目前仍在测试试用阶段',
+  '关于任何反馈请反馈至QQ群',
+  '群号：1127829904',
+  '--------------------------------',
+  '关于我的网站请勿随意二传',
+  '再次感谢大家的支持'
+].join('\n');
+let announcementShown=false;
+function showAnnouncement(){
+  /* 密码未通过时不弹公告；解锁成功后由 submitSitePassword 主动调用 */
+  if(!passwordUnlocked())return;
+  if(announcementShown)return;
+  announcementShown=true;
+  showModal('<div class="modal-card"><h3>公告</h3><p>'+esc(ANNOUNCEMENT_TEXT).replace(/\r?\n/g,'<br>')+'</p><div class="modal-actions"><button class="btn primary" data-act="announcement-ack">我已知晓</button></div></div>');
+  const ov=$('#modal-root .overlay');if(ov)ov.removeAttribute('data-act');
+}
+/* v126：网站密码界面。当前页面验证一次后不再弹出；完全刷新或新开网页才会重新出现。
+   弹层层级高于开屏动画，未通过时遮罩不可点、公告也不会弹出。 */
+const SITE_PASSWORD='261129';
+let siteUnlocked=false;
+function passwordUnlocked(){return siteUnlocked;}
+function showPasswordGate(){
+  if(passwordUnlocked())return;
+  const root=$('#modal-root');if(root)root.style.zIndex='999';
+  showModal('<div class="modal-card"><h3>网站密码</h3>'+
+    '<p class="modal-hint">请输入密码后进入</p>'+
+    '<input class="text-input" data-role="site-password" type="password" inputmode="numeric" autocomplete="off" placeholder="密码">'+
+    '<p class="modal-hint" data-role="site-password-error" style="color:#b45c5c;margin-top:9px"></p>'+
+    '<div class="modal-actions"><button class="btn primary" data-act="site-password-submit">进入</button></div></div>');
+  const ov=$('#modal-root .overlay');if(ov)ov.removeAttribute('data-act');
+  const box=$('#modal-root .modal-card'),inp=box&&$('[data-role=site-password]',box);
+  if(inp){
+    setTimeout(()=>inp.focus(),120);
+    inp.addEventListener('keydown',e=>{if(e.key==='Enter')submitSitePassword(box);});
+  }
+}
+function submitSitePassword(box){
+  const inp=box&&$('[data-role=site-password]',box);
+  const err=box&&$('[data-role=site-password-error]',box);
+  if(inp&&inp.value.trim()===SITE_PASSWORD){
+    siteUnlocked=true;
+    const root=$('#modal-root');if(root)root.style.zIndex='';
+    closeModal();
+    showAnnouncement();
+    return;
+  }
+  if(err)err.textContent='密码错误，请重新输入';
+  if(inp){inp.value='';inp.focus();}
+}
 function openPokeModal(){
   const conv=activeConv();if(!conv)return;
   const tpls=pokeTemplates();
@@ -1539,7 +1606,7 @@ function ensureNotifyPermission(){return requestNotificationPermission();}
 function registerSW(){
   if(!('serviceWorker' in navigator))return Promise.resolve(null);
   if(swReg)return Promise.resolve(swReg);
-  return navigator.serviceWorker.register('./sw.js?v=123',{scope:'./'})
+  return navigator.serviceWorker.register('./sw.js?v=126',{scope:'./'})
     .then(reg=>{swReg=reg;syncSWConfig();syncPeriodic();return reg;})
     .catch(()=>null);
 }
@@ -3834,6 +3901,8 @@ const ACTIONS={
   },
   'nav':t=>go(t.dataset.screen),
   'modal-close':()=>closeModal(),
+  'announcement-ack':()=>closeModal(),
+  'site-password-submit':t=>submitSitePassword(t&&t.closest?t.closest('.modal-card'):null),
   'confirm-yes':()=>{const f=ui.pendingConfirm;ui.pendingConfirm=null;closeModal();if(f)f();},
   'quote-rate':t=>{state.config.quoteRate=Number(t.dataset.val)||100;saveState();renderCurrent();},
   'quote-rate-locked':()=>alertBox('引用回复功能未打开','请先打开「引用回复」开关，再调整概率。'),
@@ -4706,12 +4775,14 @@ function bindEvents(){
   if(mq.addEventListener)mq.addEventListener('change',onSystemThemeChange);
   else if(mq.addListener)mq.addListener(onSystemThemeChange);
 }
-function startSplash(){
-  const sp=$('#splash');if(!sp)return;
+function startSplash(onDone){
+  const cb=typeof onDone==='function'?onDone:null;
+  const sp=$('#splash');
+  if(!sp){if(cb)cb();return;}
   let done=false;
   /* 开场动画淡出移除后，按当前主题恢复状态栏：白色开场阶段为浅底黑字，
      之后 light 主题维持浅底黑字，dark 主题改为透明让深色延伸顶部，均保证状态栏文字清晰 */
-  const end=()=>{if(done)return;done=true;sp.classList.add('hide');setTimeout(()=>{sp.remove();applyAppearance();},760);};
+  const end=()=>{if(done)return;done=true;sp.classList.add('hide');setTimeout(()=>{sp.remove();applyAppearance();if(cb)cb();},760);};
   sp.addEventListener('click',end);
   setTimeout(end,2500);
 }
@@ -4754,12 +4825,15 @@ async function init(){
   syncSWConfig();
   renderCall();
   scheduleIncomingCall();
+  /* v126：密码核对先于一切界面，未输入正确密码前无法操作应用 */
+  showPasswordGate();
   /* 主题切换重建时跳过开屏动画，避免"重新启动"的观感；正常冷启动仍播开场 */
   if(rebuild){
     const sp=$('#splash');if(sp)sp.remove();
     document.documentElement.classList.remove('restore-mode');
     applyAppearance();
-  }else startSplash();
+    showAnnouncement();
+  }else startSplash(showAnnouncement);
   /* v107：主题切换重建后布局在下一帧才稳定，补几次自愈确保底栏节点与显隐正确 */
   ensureTabbar();
   if(window.requestAnimationFrame)requestAnimationFrame(ensureTabbar);
