@@ -3,15 +3,21 @@
 /* 输入框/文本域保留可选中以便正常编辑、定位光标与粘贴；其余区域长按不弹出系统复制菜单 */
 input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 [hidden]{display:none!important}
-html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}
+/* v190：body 固定定位，彻底禁用 iOS 橡皮筋回弹与地址栏收起导致的整页位移 */
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;position:fixed;inset:0}
 :root{
   --font-base:"宋体",SimSun,"Songti SC",serif;
   --font-bubble:"宋体",SimSun,"Songti SC",serif;
   --fs:15px;
+  --meta-fs:9px; /* 已读状态与消息时间戳共用的小字号 */
   --accent:#8c8c8c;
   --tabh:60px;
+  --safe-bottom:0px; /* v206：底栏安全区统一从这里取，JS 会按机型实测回写 */
   color-scheme:light;
 }
+/* 旧版 iOS 用 constant，新版用 env；两者都不可用时保持 0，底栏仍完整贴底显示 */
+@supports (bottom:constant(safe-area-inset-bottom)){:root{--safe-bottom:constant(safe-area-inset-bottom,0px)}}
+@supports (bottom:env(safe-area-inset-bottom)){:root{--safe-bottom:env(safe-area-inset-bottom,0px)}}
 :root[data-theme="light"]{
   color-scheme:light;
   --outer:#ededed;
@@ -86,6 +92,7 @@ svg{display:block;flex:none}
 .splash-word span:nth-child(2){position:relative;top:.1em;animation-delay:1.02s}
 .splash-word span:nth-child(3){animation-delay:1.14s}
 .splash-rule{width:0;height:1px;margin-top:18px;background:linear-gradient(90deg,transparent,rgba(26,26,26,.45),transparent);animation:rule 1.5s cubic-bezier(.2,.7,.2,1) 1.25s forwards}
+.splash-tagline{display:flex;align-items:center;justify-content:center;margin-top:14px;font-size:11px;line-height:1.4;letter-spacing:.08em;color:rgba(26,26,26,.68);opacity:0;animation:rise .9s cubic-bezier(.2,.7,.2,1) 1.4s forwards}
 @keyframes draw{to{stroke-dashoffset:0}}
 @keyframes rise{to{opacity:1;transform:translateY(0)}}
 @keyframes rule{to{width:150px}}
@@ -94,27 +101,32 @@ svg{display:block;flex:none}
 @keyframes blink{0%,100%{opacity:.15}50%{opacity:1}}
 
 /* ---------- device & screens ---------- */
+/* v190：界面高度固定。100dvh 会随移动端地址栏收起/展开实时变化，造成整页上下位移；
+   统一锁定为 100vh（布局视口高度，不随地址栏变化），保证界面不再跳动。 */
 .device{
   position:relative;width:min(100%,430px);
-  height:100vh;height:100dvh;min-height:0;margin:0 auto;background:var(--bg);
+  /* v206：100vh 在部分机型（尤其 WebView/独立 App）会大于真实可视高度，
+     导致贴底元素被顶出屏幕。html/body 已是 fixed:inset:0，这里用 100% 精确贴合可视区。 */
+  height:100vh;height:100%;max-height:100%;min-height:0;margin:0 auto;background:var(--bg);
   overflow:hidden;isolation:isolate;box-shadow:0 0 90px rgba(0,0,0,.09);
 }
 #app{height:100%}
-.screen{display:none;height:100%;min-height:0;flex-direction:column;padding-bottom:calc(var(--tabh) + env(safe-area-inset-bottom))}
+.screen{display:none;height:100%;min-height:0;flex-direction:column;padding-bottom:calc(60px + var(--safe-bottom))}
 .screen.active{display:flex}
 .scroll-area{flex:1;min-height:0;overflow-y:auto;padding:0 18px 40px;-webkit-overflow-scrolling:touch}
 
 /* ---------- bottom tabs ---------- */
 .tabbar{
-  position:absolute;left:0;right:0;bottom:0;z-index:40;
-  height:calc(var(--tabh) + env(safe-area-inset-bottom));
-  /* v107：真机重建后个别机型 --tabh 丢失导致底栏只剩安全区高度，锁一个最小高度兜底 */
-  min-height:calc(var(--tabh) + env(safe-area-inset-bottom));
-  padding-bottom:env(safe-area-inset-bottom);
+  position:absolute;left:0;right:0;bottom:var(--safe-bottom);z-index:40;
+  /* v206：安全区改为“整条底栏上移”，而不是塞进底栏内部 padding。
+     部分 WebView 里 padding-bottom 会让图标文字落进安全区甚至被裁掉；
+     bottom+安全区能保证 60px 内容区始终完整落在可视区域内。 */
+  height:60px;min-height:60px;padding-bottom:0;
   display:grid;grid-auto-flow:column;grid-auto-columns:1fr;
   background:var(--surface);border-top:1px solid var(--line);
 }
 .tab{
+  height:60px;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
   color:var(--muted);font-size:9px;letter-spacing:.1em;transition:color .18s;
 }
@@ -229,7 +241,6 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .letter-item-img{display:inline-flex;align-items:center;gap:3px;font-size:9px;color:var(--muted)}
 .letter-item-img svg{width:13px;height:13px}
 .letter-item-dot{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:var(--text)}
-.letter-empty{padding:30px 4px;text-align:center;font-size:12px;color:var(--muted)}
 /* v160：草稿箱 */
 .letter-draftbox{margin-top:18px}
 .letter-draftbox-title{display:flex;align-items:center;gap:6px;padding:0 4px 8px;font-size:11px;color:var(--muted);letter-spacing:.05em}
@@ -253,7 +264,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .letter-compose-hint{margin:8px 0 0;font-size:11px;line-height:1.7;color:var(--muted)}
 .letter-compose{display:flex;flex-direction:column;gap:2px}
 .letter-para{display:flex;flex-direction:column;gap:6px;padding:6px 0}
-.letter-textarea{width:100%;min-height:78px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:13px;line-height:1.7;outline:none}
+.letter-textarea{width:100%;min-height:78px;resize:vertical;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:16px;line-height:1.7;outline:none}
 .letter-textarea:focus{border-color:var(--line-strong)}
 .letter-addimg{align-self:flex-start;display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border:1px dashed var(--line-strong);border-radius:9px;font-size:10px;color:var(--muted)}
 .letter-addimg:active{background:var(--surface-2)}
@@ -288,6 +299,47 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .letter-archive-wrap{display:flex;justify-content:center;margin:24px 4px 8px}
 .letter-archive-wrap .btn{flex:0 1 auto;min-width:200px;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:11px}
 .letter-archived{display:flex;align-items:center;justify-content:center;gap:7px;margin:24px 4px 8px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;font-size:11px;color:var(--muted)}
+/* v183：书信页左写信 / 右收信双栏，两栏独立滚动，互不覆盖 */
+.letter-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);flex:1;min-height:0;overflow:hidden}
+.letter-pane{display:flex;flex-direction:column;min-width:0;min-height:0}
+.letter-pane+.letter-pane{border-left:1px solid var(--line)}
+.letter-pane-head{height:34px;min-height:34px;display:flex;align-items:center;justify-content:center;gap:6px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.24em;color:var(--muted)}
+.letter-pane-badge{min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--text);color:var(--bg);font-size:9px;line-height:15px;text-align:center;letter-spacing:0}
+.letter-pane-scroll{flex:1;min-height:0;overflow-y:auto;padding:4px 11px 40px;-webkit-overflow-scrolling:touch}
+.letter-pane .letter-compose-head{padding:14px 0 8px}
+.letter-pane .letter-compose-title{font-size:11px;letter-spacing:.16em}
+.letter-pane .letter-compose-hint{font-size:9px;line-height:1.65}
+.letter-pane .chip-row{gap:5px}
+.letter-pane .letter-to-row{padding:2px 0 6px}
+.letter-pane .chip{font-size:10px;padding:5px 9px}
+.letter-pane .letter-textarea{min-height:64px;padding:9px 10px;border-radius:10px;font-size:16px}
+.letter-pane .letter-addimg{font-size:9px;padding:4px 7px}
+.letter-pane .letter-compose-foot{flex-direction:column;gap:7px;margin-top:12px}
+.letter-pane .letter-compose-foot .btn{width:100%;font-size:11px;padding:9px 6px}
+.letter-pane .letter-intro{padding:14px 0 4px}
+.letter-pane .letter-intro-title{font-size:11px;letter-spacing:.24em}
+.letter-pane .letter-intro p{font-size:9px;line-height:1.65}
+.letter-pane .letter-group-title{font-size:10px}
+.letter-pane .letter-list{gap:7px;margin-top:10px}
+.letter-pane .letter-item{padding:10px;border-radius:11px;gap:4px}
+.letter-pane .letter-item-head{font-size:10px;gap:4px}
+.letter-pane .letter-item-head>span:first-child{flex-wrap:wrap;gap:4px}
+.letter-pane .letter-item-tag{font-size:8px;padding:1px 4px;letter-spacing:.02em}
+.letter-pane .letter-item-tag.seen{color:var(--muted);border-color:var(--line)}
+.letter-pane .letter-item-tag.unseen{color:var(--text);border-color:var(--line-strong)}
+.letter-pane .letter-item-time{font-size:8px}
+.letter-pane .letter-item-preview{font-size:11px}
+.letter-pane .letter-item-quote{font-size:9px}
+.letter-pane .letter-reply-card{padding:14px 12px;border-radius:12px}
+.letter-pane .letter-reply-text,.letter-pane .letter-sent-text{font-size:12px;line-height:1.8}
+.letter-pane .letter-seal{width:28px;height:28px;margin-bottom:10px}
+.letter-pane .letter-thread-sep{margin:14px 0 10px;font-size:9px}
+.letter-pane .letter-archive-wrap{flex-wrap:wrap;gap:7px;margin:16px 0 6px}
+.letter-pane .letter-archive-wrap .btn{flex:1 1 100%;min-width:0;font-size:11px;padding:8px 6px}
+.letter-pane .letter-draftbox-title{font-size:10px}
+.letter-pane .letter-draft-card{padding:10px;gap:7px}
+.letter-pane .letter-draft-name{font-size:11px}
+.letter-pane .letter-draft-preview{font-size:10px}
 
 /* ---------- chat ---------- */
 .chat-screen{height:100%;overflow:hidden;padding-bottom:0}
@@ -308,6 +360,9 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .msg.mine{flex-direction:row-reverse}
 .msg .avatar{width:28px;height:28px;border-radius:50%;overflow:hidden;flex:none;background:var(--surface-2);border:1px solid var(--line)}
 .msg .avatar img{width:100%;height:100%;object-fit:cover}
+/* v178：头像列——头像在上、时间戳居中在下；头像关闭时不渲染此列，戳回到气泡下方 */
+.avatar-col{display:flex;flex-direction:column;align-items:center;gap:2px;flex:none}
+.avatar-col .ts{line-height:1.2;font-size:var(--meta-fs)}
 .avatar.mono{display:grid;place-items:center;background:var(--av,#999);color:#fff;font-size:12px;letter-spacing:0;border:0}
 .msg-body{max-width:74%;display:flex;flex-direction:column;align-items:flex-start;min-width:0}
 .msg.mine .msg-body{align-items:flex-end}
@@ -338,13 +393,41 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .msg.located .bubble-wrap>.voice-bubble{box-shadow:0 0 0 2px var(--accent)}
 .bubble{
   font-family:var(--font-bubble);
-  padding:4px 7px;border-radius:4px;font-size:1em;line-height:1.35;
+  position:relative;
+  padding:6px 8px;border-radius:4px;font-size:.92em;line-height:1.4;  /* v209：整体缩小两档，颜色不变 */
   word-break:break-word;white-space:pre-wrap;
   background:var(--bubble-theirs);color:var(--text);border:1px solid var(--line);
-  border-bottom-left-radius:2px;box-shadow:0 2px 8px rgba(0,0,0,.025);
+  box-shadow:0 1px 2px rgba(0,0,0,.03);
 }
-.mine .bubble{background:var(--bubble-mine);border-bottom-left-radius:4px;border-bottom-right-radius:2px}
-.meta{display:flex;align-items:center;gap:8px;margin:4px 4px 0;font-size:9px;color:var(--muted);height:14px;letter-spacing:.04em}
+.mine .bubble{background:var(--bubble-mine);border-color:transparent}
+/* v203：按用户提供的《仿微信气泡完全版》文档替换气泡形状——微信原生做法。
+   主体 6px 小圆角；尾巴用纯 CSS border 三角（零宽高、靠 border 上色）。
+   彻底抛弃 v191~v202 的 clip-path / 双层伪元素 / z-index:-1 / drop-shadow 方案：
+   那些正是蝴蝶结、竖线框、描边裸露、被 .msg animation 层叠上下文困住的根因。
+   border 三角天然是干净实心小尖角，不依赖层叠上下文，无描边层可露。
+   只替换形状——颜色全部沿用项目 var(--bubble-theirs)/var(--bubble-mine)，一行未改；
+   top:10px 使三角尖中心 y=10+6=16=32px 头像中心，多行/单行/矮表情恒与头像对齐；
+   v209：气泡整体缩小两档（padding 8/12→6/8、圆角 6→4、字号 1em→.92em），尾巴同比缩小为半高 4px，
+   top:12px 使尖中心 y=12+4=16 仍落在头像中心，对齐关系不变；
+   v204：对方气泡主体有 1px var(--line) 边框，其尾巴原先只有气泡填充色、白底上隐形且无描边；
+   用 drop-shadow 沿三角左/上/下三个方向投 1px var(--line) 描边（贴气泡的右侧不投影），
+   描边只沿尖角外侧、根部与气泡边框连成一体，不新增伪元素、无竖线框/空心框；
+   我方气泡边框透明，尾巴不加描边。自定义气泡样式时隐藏。 */
+.msg-in .bubble:after{
+  content:"";position:absolute;top:12px;left:-4px;width:0;height:0;
+  border-style:solid;border-width:4px 4px 4px 0;
+  border-color:transparent var(--bubble-theirs) transparent transparent;
+  filter:drop-shadow(-1px 0 0 var(--line)) drop-shadow(0 -1px 0 var(--line)) drop-shadow(0 1px 0 var(--line));
+  pointer-events:none;
+}
+.msg-out .bubble:after{
+  content:"";position:absolute;top:12px;right:-4px;width:0;height:0;
+  border-style:solid;border-width:4px 0 4px 4px;
+  border-color:transparent transparent transparent var(--bubble-mine);
+  pointer-events:none;
+}
+:root.custom-bubble .bubble:after{display:none}
+.meta{display:flex;align-items:center;gap:8px;margin:4px 4px 0;font-size:var(--meta-fs);color:var(--muted);height:14px;letter-spacing:.04em}
 .ts{opacity:0;transition:opacity .2s}
 .msg.peek .ts,.show-ts .ts{opacity:1}
 .read{display:inline-flex;align-items:center;gap:3px}
@@ -356,11 +439,13 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
    自定义气泡样式在 <head> 后注入，注入层末尾同步追加同款保护规则，避免被用户代码覆盖。 */
 .chat-canvas .meta,
 .chat-canvas .meta .ts,
+.chat-canvas .avatar-col .ts,
 .chat-canvas .meta .read,
 .chat-canvas .meta .read.tick,
 .chat-canvas .meta .read.tick.done{color:#000!important}
 :root[data-theme="dark"] .chat-canvas .meta,
 :root[data-theme="dark"] .chat-canvas .meta .ts,
+:root[data-theme="dark"] .chat-canvas .avatar-col .ts,
 :root[data-theme="dark"] .chat-canvas .meta .read,
 :root[data-theme="dark"] .chat-canvas .meta .read.tick,
 :root[data-theme="dark"] .chat-canvas .meta .read.tick.done{color:#fff!important}
@@ -413,6 +498,10 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 /* 时间分割线：两段时间线之间的时间标签，只占自身高度，不参与消息气泡对齐 */
 .chat-divider{display:flex;align-items:center;justify-content:center;gap:10px;margin:4px 0 0;color:var(--muted);font-size:10px;letter-spacing:.08em;opacity:.8}
 .chat-divider:before,.chat-divider:after{content:"";display:block;height:1px;flex:1;max-width:84px;background:var(--line)}
+/* v194：分页加载入口——放在消息流顶部，点击/上滑触顶加载更早消息 */
+.chat-load-earlier{display:flex;align-items:center;justify-content:center;gap:6px;margin:0 auto 2px;padding:7px 14px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--muted);font-size:11px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.chat-load-earlier svg{width:13px;height:13px}
+.chat-load-earlier:active{opacity:.6}
 /* 拍一拍文案：胶囊宽度随内容收缩，图标与文字作为一组在胶囊内水平居中；时间戳移到胶囊下方 meta 行，
    不再以 opacity:0 的形式占位把文案挤向左侧。 */
 .poke-body{display:inline-flex;width:max-content;max-width:100%;align-items:center;justify-content:center;gap:6px;padding:5px 9px;border-radius:14px;background:var(--surface-2);border:1px solid var(--line);color:var(--muted);font-size:11px;letter-spacing:.02em;line-height:1}
@@ -497,9 +586,11 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
   flex:1;min-width:0;background:var(--surface);border:1px solid var(--line);
   border-radius:21px;padding:9px 13px;display:flex;align-items:center;
 }
+/* v190：字号固定 16px。iOS Safari 对 <16px 的输入框在聚焦时会自动放大整页，
+   这是界面位移的主要来源；16px 可彻底禁用该行为，且不影响视觉字号（--fs 仍为 15px 用于显示文本）。 */
 .input-wrap textarea{
   width:100%;resize:none;border:0;outline:0;background:transparent;
-  max-height:110px;line-height:1.45;font-size:1em;
+  max-height:110px;line-height:1.45;font-size:16px;
 }
 .mic-btn{
   width:26px;height:26px;flex:none;display:grid;place-items:center;
@@ -580,11 +671,12 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .subbar{padding:12px 16px 10px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:11px}
 .search-wrap{position:relative;display:flex;align-items:center}
 .search-wrap svg{position:absolute;left:11px;width:16px;height:16px;color:var(--muted)}
+/* v190：所有可输入控件统一 16px，杜绝 iOS 聚焦自动放大导致的界面位移 */
 .search-input,.text-input,.select,.text-area{
   width:100%;background:var(--surface);border:1px solid var(--line);
-  border-radius:12px;padding:10px 12px;outline:none;
+  border-radius:12px;padding:10px 12px;outline:none;font-size:16px;
 }
-.search-input{padding-left:35px;font-size:13px}
+.search-input{padding-left:35px;font-size:16px}
 .text-input:focus,.text-area:focus,.search-input:focus,.select:focus{border-color:var(--accent)}
 .text-area{resize:vertical;min-height:92px;line-height:1.6}
 .select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat;padding-right:30px}
@@ -628,7 +720,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .insp-icon{width:24px;height:24px;flex:none;display:grid;place-items:center;color:var(--muted)}
 
 /* ---------- calendar ---------- */
-.cal-scroll{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:calc(var(--tabh) + env(safe-area-inset-bottom) + 16px)}
+.cal-scroll{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
 .cal-board{padding:14px 16px 8px}
 .cal-week-row{display:grid;grid-template-columns:repeat(7,1fr);margin-bottom:6px}
 .cal-week{text-align:center;font-size:10px;color:var(--muted);letter-spacing:.1em}
@@ -681,7 +773,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .diary-limit{padding:20px 4px;text-align:center;font-size:12px;color:var(--muted);line-height:1.6}
 
 .bulkbar{
-  position:absolute;left:12px;right:12px;bottom:calc(var(--tabh) + 12px + env(safe-area-inset-bottom));
+  position:absolute;left:12px;right:12px;bottom:calc(72px + env(safe-area-inset-bottom));
   display:flex;gap:6px;padding:8px;border-radius:18px;
   background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);z-index:5;
 }
@@ -727,7 +819,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .rate-btn.active{background:var(--text);color:var(--bg)}
 .delay-range-row{padding-left:14px;padding-right:14px}
 .delay-ctrl{display:flex;align-items:center;gap:8px}
-.delay-num{width:62px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--surface);text-align:center;font-size:13px;color:var(--text);outline:0;appearance:textfield}
+.delay-num{width:62px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--surface);text-align:center;font-size:16px;color:var(--text);outline:0;appearance:textfield}
 .delay-num::-webkit-inner-spin-button,.delay-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .delay-num:focus{border-color:var(--accent)}
 .unit-toggle{display:flex;background:var(--surface-2);border-radius:9px;padding:2px;gap:2px}
@@ -737,8 +829,8 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .field{padding:11px 14px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:7px}
 .field:last-child{border-bottom:0}
 .field label{font-size:12px;color:var(--muted)}
-.field .text-input,.field .text-area,.field .select{font-size:13px}
-.field .text-area{min-height:76px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px}
+.field .text-input,.field .text-area,.field .select{font-size:16px}
+.field .text-area{min-height:76px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:16px}
 .bubble-css{min-height:170px;line-height:1.55;white-space:pre;overflow-wrap:normal;overflow-x:auto}
 .css-action-row{display:flex;align-items:stretch;gap:12px;padding:10px 14px 12px}
 .css-action-hint{flex:1;min-width:0;padding:9px 11px;font-size:10px;line-height:1.55;color:var(--muted);opacity:.75;background:var(--surface-2);border:1px solid var(--line);border-radius:9px}
@@ -752,11 +844,28 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .seg{display:flex;background:var(--surface-2);border-radius:12px;padding:3px;gap:3px}
 .seg-item{flex:1;padding:8px 0;border-radius:9px;font-size:12px;color:var(--muted)}
 .seg-item.active{background:var(--surface);color:var(--text);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+/* v173：整体配色选择器（仅浅色主题实际改变站点配色，深色主题保持原样） */
+.palette-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.palette-item{display:flex;flex-direction:column;gap:6px;padding:7px;border:1px solid var(--line);border-radius:11px;background:var(--surface);text-align:center}
+.palette-item.active{border-color:var(--accent);box-shadow:0 0 0 2px var(--surface-2)}
+.palette-item:active{opacity:.6}
+.palette-strip{display:flex;height:24px;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+.palette-strip i{flex:1;display:block;min-width:0}
+.palette-name{font-size:10px;color:var(--muted);letter-spacing:.04em;white-space:nowrap}
+.palette-item.active .palette-name{color:var(--text)}
+/* v174：配色模式下说明文字不再叠半透明，小字对比度足够；默认与暗黑主题保持原样 */
+:root.palette-active .join-hint{opacity:.95}
+:root.palette-active .css-action-hint{opacity:.92}
+/* v175：对方气泡恒为白色，我方气泡跟随配色并配白字 */
+:root.palette-active .mine .bubble{color:#fff;border-color:transparent}
+:root.palette-active .mine .bubble .voice-dur{color:rgba(255,255,255,.82)}
+:root.palette-active .msg-in .photo-bubble{background:#fff}
+:root.palette-active .msg-out .photo-bubble{background:var(--bubble-mine);border-color:transparent}
 .profile-row{display:flex;align-items:center;gap:11px;padding:11px 14px;border-bottom:1px solid var(--line)}
 .profile-row:last-child{border-bottom:0}
 .profile-row .avatar{width:40px;height:40px;border-radius:50%;overflow:hidden;flex:none;background:var(--surface-2);display:grid;place-items:center;border:1px solid var(--line);font-size:14px;color:#fff}
 .profile-row .avatar img{width:100%;height:100%;object-fit:cover}
-.profile-row .text-input{flex:1;padding:8px 10px;font-size:13px}
+.profile-row .text-input{flex:1;padding:8px 10px;font-size:16px}
 .count-grid{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;margin-bottom:18px}
 .count{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:13px 4px;text-align:center}
 .count b{display:block;font-size:19px;font-weight:400}
@@ -800,6 +909,12 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .group-manage{margin:0 -4px}
 .group-manage-row{display:flex;align-items:center;gap:6px;padding:9px 4px;border-bottom:1px solid var(--line)}
 .group-manage-row:last-child{border-bottom:0}
+.group-manage-row.selected{background:var(--surface-2)}
+.gm-checkbox{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent);cursor:pointer}
+.gm-checkbox:disabled{opacity:.35;cursor:default}
+.gm-batch{display:flex;align-items:center;gap:8px;padding:10px 4px 4px;border-top:1px solid var(--line);margin-top:4px}
+.gm-batch-count{flex:1;font-size:11px;color:var(--muted)}
+.gm-batch .mini-btn:disabled{opacity:.4}
 .group-manage-row .gm-name{flex:1;font-size:13px;display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .group-manage-row .gm-tag{font-size:9px;color:var(--muted);border:1px solid var(--line);padding:2px 6px;border-radius:8px;flex:none}
 .group-manage-row .gm-count{font-size:10px;color:var(--muted);flex:none}
@@ -825,13 +940,33 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .overlay{position:absolute;inset:0;background:rgba(0,0,0,.42);opacity:0;transition:opacity .24s}
 #modal-root.open .overlay{opacity:1}
 .modal-card{
-  position:relative;width:min(100%,430px);max-height:86dvh;overflow-y:auto;
+  position:relative;width:min(100%,430px);max-height:86vh;overflow-y:auto;
   background:var(--surface);border:1px solid var(--line);
   border-radius:22px 22px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom));
   box-shadow:0 -12px 40px rgba(0,0,0,.16);
   transform:translateY(24px);opacity:0;transition:transform .28s cubic-bezier(.2,.8,.2,1),opacity .28s;
 }
 #modal-root.open .modal-card{transform:none;opacity:1}
+/* v189：全屏白底只用于「密码」与「开屏公告」两道门禁；其余弹窗仍是普通底部卡片 */
+#modal-root.password-mode{align-items:stretch;background:#ffffff}
+#modal-root.password-mode .overlay{display:none}
+.password-gate,.announcement-gate{
+  width:100%;height:100%;max-height:none;overflow-y:auto;
+  background:#ffffff;color:#1a1a1a;border:0;border-radius:0;box-shadow:none;
+  padding:28px 24px calc(28px + env(safe-area-inset-bottom));
+  transform:none;display:flex;flex-direction:column;justify-content:center;align-items:stretch;
+}
+.password-gate h3,.announcement-gate h3{margin-bottom:14px}
+.password-gate .modal-hint{color:rgba(26,26,26,.55)}
+.password-gate .text-input{background:#ffffff;color:#1a1a1a;border:1px solid rgba(26,26,26,.36);font-size:16px}
+.password-gate .text-input::placeholder{color:rgba(26,26,26,.38)}
+.password-gate .modal-actions,.announcement-gate .modal-actions{margin-top:18px}
+.password-gate .btn.primary,.announcement-gate .btn.primary{background:#1a1a1a;color:#ffffff;border-color:#1a1a1a}
+/* 公告正文：白底黑字、可滚动，避免长文被全屏居中裁切 */
+.announcement-gate{justify-content:flex-start;padding-top:calc(46px + env(safe-area-inset-top))}
+.modal-card.announcement-gate p{color:#1a1a1a;font-size:13px;line-height:1.85;white-space:normal}
+/* 门禁期间背景不可聚焦（配合 JS 的 inert/aria-hidden，双保险） */
+#app[inert],#call-root[inert],#toast-root[inert]{pointer-events:none}
 .modal-card.small{text-align:center}
 .modal-card h3{margin:0 0 14px;font-size:16px;font-weight:400;letter-spacing:.12em}
 .modal-card p{margin:0 0 20px;color:var(--muted);font-size:12px;line-height:1.7}
@@ -842,7 +977,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .btn.danger{color:#b45c5c}
 /* ---------- v163 统计弹窗：通话记录 / 词汇频率 ---------- */
 .stat-modal .stat-subtitle{font-size:12px;color:var(--muted);margin:-6px 0 14px}
-.stat-modal .stat-list{max-height:54dvh;overflow-y:auto}
+.stat-modal .stat-list{max-height:54vh;overflow-y:auto}
 .stat-log-row{padding:11px 2px;border-bottom:1px solid var(--line)}
 .stat-log-row:last-child{border-bottom:none}
 .stat-log-main,.stat-log-sub{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -852,10 +987,13 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .stat-log-dur{color:var(--text)}
 .stat-pager{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:12px;font-size:12px;color:var(--muted)}
 .stat-pager .mini-btn:disabled{opacity:.4}
+.stat-contact-pick{display:flex;align-items:center;gap:10px;margin:2px 0 14px}
+.stat-contact-pick label{font-size:12px;color:var(--muted);flex:none}
+.stat-contact-pick .select{flex:1;min-width:0;padding:9px 30px 9px 12px;font-size:16px}
 .stat-hint{font-size:11px;color:var(--muted);margin:10px 0 12px;line-height:1.6}
 .stat-month-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;color:var(--text)}
 .stat-month-nav .mini-btn:disabled{opacity:.4}
-.stat-sides{display:grid;grid-template-columns:1fr 1fr;gap:14px;max-height:52dvh;overflow-y:auto}
+.stat-sides{display:grid;grid-template-columns:1fr 1fr;gap:14px;max-height:52vh;overflow-y:auto}
 .stat-side h4{font-size:13px;font-weight:500;margin:0 0 8px;color:var(--text)}
 .stat-side h4 small{font-size:11px;font-weight:400;color:var(--muted)}
 .stat-word-row{display:flex;align-items:center;gap:6px;padding:4px 0;font-size:11px}
@@ -871,7 +1009,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 .menu-item svg{color:var(--muted)}
 .menu-item.danger{color:#b45c5c}
 .menu-item.cancel{justify-content:center;color:var(--muted);border-top:1px solid var(--line);border-radius:0;margin-top:6px;padding-top:16px}
-#toast-root{position:absolute;left:0;right:0;bottom:calc(var(--tabh) + 36px + env(safe-area-inset-bottom));z-index:150;display:flex;justify-content:center;pointer-events:none}
+#toast-root{position:absolute;left:0;right:0;bottom:calc(96px + env(safe-area-inset-bottom));z-index:150;display:flex;justify-content:center;pointer-events:none}
 .toast{
   background:var(--text);color:var(--bg);padding:10px 18px;border-radius:20px;
   font-size:12px;letter-spacing:.06em;box-shadow:var(--shadow);
@@ -881,6 +1019,24 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 
 /* ---------- questionnaire ---------- */
 .mini-btn.danger{color:#b45c5c}
+/* v180：问卷库——编辑器标题行右侧入口与库列表 */
+.quiz-editor-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px}
+.quiz-editor-head h3{margin:0}
+.quiz-lib-entry{flex:none;width:32px;height:32px;color:var(--muted)}
+.quiz-lib-entry svg{width:19px;height:19px}
+.quiz-library .modal-hint{margin-bottom:10px}
+.quiz-lib-list{display:flex;flex-direction:column;gap:8px;max-height:56vh;overflow-y:auto;margin:0 -2px;padding:0 2px}
+.quiz-lib-item{display:flex;align-items:center;gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.quiz-lib-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;text-align:left;padding:0}
+.quiz-lib-title{font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quiz-lib-sub{font-size:10px;line-height:1.5;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quiz-lib-del{flex:none;width:30px;height:30px}
+.quiz-lib-edit{flex:none;width:30px;height:30px;color:var(--muted)}
+.quiz-lib-empty{padding:30px 12px;text-align:center;color:var(--muted);font-size:12px;line-height:1.9;border:1px dashed var(--line);border-radius:12px}
+.quiz-library .modal-actions .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+/* v181：保存当前问卷按钮移到「添加选项」下方 */
+.quiz-editor-save{margin-top:14px}
+.quiz-editor-save .btn{width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .quiz-opt-edit-list{display:flex;flex-direction:column;gap:7px;margin-bottom:9px}
 .quiz-opt-edit{display:flex;align-items:center;gap:8px}
 .quiz-opt-edit .text-input{flex:1;min-width:0}
@@ -909,7 +1065,7 @@ body.hide-tabs #toast-root{bottom:calc(36px + env(safe-area-inset-bottom))}
 
 /* ---------- calling (decorative only) ---------- */
 #call-root{position:absolute;inset:0;z-index:180;pointer-events:none;overflow:hidden}
-#call-root.mini{z-index:130}
+#call-root.mini{z-index:110} /* v189：低于普通弹窗 120，避免缩略窗遮挡设置等弹窗 */
 .call-screen{
   position:absolute;inset:0;pointer-events:auto;overflow:hidden;
   display:flex;flex-direction:column;justify-content:space-between;

@@ -1,4 +1,27 @@
-/* 对话 — personal messenger, offline-first, GitHub Pages ready */
+/* 对话 — personal messenger, offline-first, GitHub Pages ready
+   v172 修复：① 系统日记补上灵感拾取开关过滤；② 恢复发送增量渲染；
+   ③ 重置/导入/删联系人时清理 8 秒判定窗定时器；④ 测试写钩子仅在 ?test=1 暴露。
+   v173 新增：外观页整体配色（参考图 8 种莫兰迪色 + 默认），顶栏/底栏/背景/气泡同步换色，暗黑模式不变。
+   v174 调整：配色模式下说明小字改为加深实色并提高不透明度，解决浅色字看不清；默认/暗黑保持不变。
+   v175 调整：默认气泡改为 iMessage 式圆角小尾巴；配色下对方气泡恒白、我方气泡跟随配色并用白字。
+   v176 修复：气泡小尾巴从空心折线恢复为实心三角（伪元素显式 content-box，内外三角对齐）。
+   v177 修复：18px 圆角让两层边框三角在连接处错位成交叉线，改为单层 clip-path 实心三角并收小连接侧圆角。
+   v178 调整：消息时间戳移到头像正下方居中；关闭头像时回退到气泡下方 meta。
+   v179 调整：头像列时间戳与已读状态共用 --meta-fs（9px），不再继承 body 的 15px。
+   v180 新增：新建问卷右上角「问卷库」——用户自建问卷保存/载入/删除，空库起步，草稿与库内容均随存档持久化。
+   v181 调整：保存问卷按钮移到编辑器「添加选项」下方、删除「清空草稿」，问卷库新增铅笔二次编辑（保存时更新原问卷不重复）。
+   v182 修复：normalize 重建日记条目时保留 convId，并按「每人每天最多 5 条」裁剪，解决多联系人小记被合并到首位而超过 5 次的问题。
+   v183 新增：书信页左写信/右收信双分区；系统每 3 天周期随机寄一封纯文字信（与回信共用字卡抽取），来信标注已查看/未查看，可回信与存档；查看后隔 3 天开启下一周期。
+   v184 调整：移除书信页左栏的「开始写信」按钮，写信入口保留在右上角铅笔图标。
+   v185 调整：移除书信页右栏收信区的「还没有信件」空状态文案。
+   v186 调整：启动页 F·Y 下方新增居中小字「科学解释不清的事情就交给爱吧」。
+   v187 调整：网站密码弹窗改为开场动画结束后再弹出，公告仍等密码通过后显示。
+   v188 调整：网站密码界面改为全屏白底，输入密码前完全遮住网站内容。
+   v189 修复：① 全屏白底仅用于密码与开屏公告弹窗，其余弹窗恢复普通样式且不残留门禁层级；
+   ② 门禁期间背景 inert + 焦点陷阱，未输入正确密码前看不到也 Tab 不到控件；
+   ③ 系统回信与主动寄信彻底分离，读回信不再重置周期，存档来信后周期照常刷新；
+   ④ 删除联系人时清除其全部数据；⑤ 自定义气泡关键帧/字体加唯一前缀作用域；
+   ⑥ 日记按联系人独立调度、消息按时间排序并加总量上限、限制远程图片、修正层级与缩放。 */
 (function(){
 'use strict';
 
@@ -14,15 +37,16 @@ function safeColor(v,fallback){
   const s=String(v==null?'':v).trim();
   return HEX_COLOR.test(s)?s:(fallback||'#8c8c8c');
 }
+/* v189：离线优先的备份只允许本地 data/blob 资源，禁止远程 URL，避免导入备份后偷偷向外部服务器发请求 */
 function safeImageSrc(v){
   const s=String(v==null?'':v).trim();
   if(!s)return null;
-  return /^(?:data:image\/|https?:\/\/|blob:)/i.test(s)?s:null;
+  return /^(?:data:image\/|blob:)/i.test(s)?s:null;
 }
 function safeMediaSrc(v){
   const s=String(v==null?'':v).trim();
   if(!s)return null;
-  return /^(?:data:(?:audio|video)\/|https?:\/\/|blob:)/i.test(s)?s:null;
+  return /^(?:data:(?:audio|video)\/|blob:)/i.test(s)?s:null;
 }
 function safeBackgroundCSS(v){
   const s=safeImageSrc(v);
@@ -92,6 +116,29 @@ function translateBubbleSelector(sel){
   pairs.forEach(p=>{s=s.replace(p[0],p[1]);});
   return s;
 }
+/* v189：用户气泡代码里的 @keyframes / @font-face 是全局规则，会覆盖站点动画与外部字体。
+   注入前给关键帧名与字体名加统一前缀，并同步改写 animation / font-family 中的引用；
+   用户粘贴的源码与存档仍逐字保留，只在注入层做隔离。 */
+function scopeBubbleGlobals(css){
+  const src=String(css||''),prefix='fybub-',names=new Set();let m;
+  const kfRe=/@(?:-\w+-)?keyframes\s+(['"]?)([\w-]+)\1/g;
+  while((m=kfRe.exec(src)))names.add(m[2]);
+  const ffRe=/@(?:-\w+-)?font-face\s*\{([\s\S]*?)\}/g;
+  while((m=ffRe.exec(src))){
+    const f=/font-family\s*:\s*(['"]?)([^;}"']+)\1/i.exec(m[1]);
+    if(f)f[2].split(',').forEach(x=>{const n=x.trim().replace(/^['"]|['"]$/g,'');if(n&&!names.has(n))names.add(n);});
+  }
+  if(!names.size)return src;
+  const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  let out=src;
+  names.forEach(n=>{
+    const e=esc(n),pre=prefix+n;
+    out=out.replace(new RegExp('(@(?:-\\w+-)?keyframes\\s+)(["\']?)'+e+'\\2','g'),(a,p,q)=>p+q+pre+q);
+    out=out.replace(new RegExp('(font-family\\s*:\\s*)([^;}]+)','gi'),(a,p,v)=>p+v.replace(new RegExp('(^|[^\\w-])'+e+'([^\\w-]|$)','g'),(x,b,c)=>b+pre+c));
+    out=out.replace(new RegExp('(animation(?:-name)?\\s*:\\s*)([^;}]+)','gi'),(a,p,v)=>p+v.replace(new RegExp('(^|[^\\w-])'+e+'([^\\w-]|$)','g'),(x,b,c)=>b+pre+c));
+  });
+  return out;
+}
 function compileBubbleCSS(raw,scope){
   const root=String(scope||'.chat-canvas').trim();
   /* 规则拆分要跳过注释、字符串与括号里的大括号，否则 data:image/svg+xml 里的
@@ -151,7 +198,7 @@ function compileBubbleCSS(raw,scope){
     }
     return out;
   };
-  const compiled=compile(extractBubbleStyle(raw)).slice(0,30000);
+  const compiled=compile(scopeBubbleGlobals(extractBubbleStyle(raw))).slice(0,30000);
   /* 拍一拍是独立系统提示，不是聊天气泡：用户气泡代码可能给 .message/.bubble-wrap
      设置左右浮动、宽度或 margin，这里在注入层末尾把它锁定为整行居中，代码本身不改。 */
   const pokeGuard=[
@@ -165,6 +212,7 @@ function compileBubbleCSS(raw,scope){
   const metaSel=[
     root+' .msg .meta',root+' .msg-body .meta',
     root+' .msg .meta .ts',root+' .msg-body .meta .ts',
+    root+' .msg .avatar-col .ts',
     root+' .msg .meta .read',root+' .msg-body .meta .read',
     root+' .msg .meta .read.tick',root+' .msg-body .meta .read.tick',
     root+' .msg .meta .read.tick.done',root+' .msg-body .meta .read.tick.done'
@@ -181,6 +229,32 @@ const STICKER_GROUP='表情包',EMOJI_GROUP='emoji',POKE_GROUP='拍一拍文案'
 const BURST_WINDOW_MS=8000;    /* v171：连发判定窗口 8 秒；上一轮回复全部落地后才启动下一轮；新增灵感拾取开关 */
 const BURST_REPLY_RATE=15;     /* 连发判定：8 秒窗口内多条消息时，每条按 15% 概率判定是否命中；全部未命中时兜底至少回一条 */
 const JOIN_MODE_OFF='off',JOIN_MODE_1_3='1-3',JOIN_MODE_2_4='2-4';
+/* v173：整体配色。四阶色值取自参考图（由深到浅），仅作用于浅色主题；暗黑模式保持原样。
+   colors: [主色/强调, 中色, 浅色, 最浅底色] */
+const PALETTES=[
+  {id:'graypink', name:'莫兰迪灰粉', colors:['#B88B8B','#D1B3B3','#E4C8CA','#F3E8E8']},
+  {id:'beangreen',name:'莫兰迪豆绿', colors:['#7D9487','#9FB3A8','#BFC9C4','#E3EBE9']},
+  {id:'clay',     name:'莫兰迪陶土', colors:['#A68473','#BC9E8F','#D2B8AA','#F0E8E3']},
+  {id:'grayorange',name:'莫兰迪灰橘',colors:['#B98C74','#CDA793','#E0C2B2','#F2E8E2']},
+  {id:'graypurple',name:'莫兰迪灰紫',colors:['#8E7F99','#A99BB3','#C3B8CC','#ECE9EF']},
+  {id:'mistblue', name:'莫兰迪雾蓝青',colors:['#6B8C8C','#8EABAB','#B1C5C5','#E4EAEA']},
+  {id:'grayblue', name:'莫兰迪灰蓝', colors:['#748699','#97A6B5','#B9C2CC','#E6E9ED']},
+  {id:'nudecoffee',name:'莫兰迪裸咖',colors:['#947E70','#AD998D','#C7B4AA','#EBE4E0']}
+];
+const DEFAULT_PALETTE='default';
+function paletteById(id){return PALETTES.find(p=>p.id===id)||null;}
+function paletteRGBA(hex,a){
+  const h=String(hex||'').replace('#','');
+  if(!/^[0-9a-fA-F]{6}$/.test(h))return 'rgba(0,0,0,0)';
+  return 'rgba('+parseInt(h.slice(0,2),16)+','+parseInt(h.slice(2,4),16)+','+parseInt(h.slice(4,6),16)+','+a+')';
+}
+/* v174：把主色按系数压暗成实色，避免半透明灰字叠上半透明提示后看不清 */
+function paletteDarken(hex,f){
+  const h=String(hex||'').replace('#','');
+  if(!/^[0-9a-fA-F]{6}$/.test(h))return '#1b1b1b';
+  const ch=i=>Math.max(0,Math.min(255,Math.round(parseInt(h.slice(i,i+2),16)*f))).toString(16).padStart(2,'0');
+  return '#'+ch(0)+ch(2)+ch(4);
+}
 const DEFAULT_WORDS=['嗯','好','哈哈','知道了','稍等','可以','好的','收到','是的','不是','谢谢','对不起','没关系','在吗','来了','马上','明白了','辛苦了','不错','加油'];
 /* 拼字默认词库：用户可自行添加、修改、删除，数量不限。
    词库实际数据保存在 state.spellWords，此处仅为首次初始化与数据迁移的默认值。 */
@@ -209,7 +283,7 @@ const EMOJI_TEXTS=Array.from(new Set([
 /* 已移除的 emoji；normalize 时据此清理老数据中的对应字卡（v97 起含心形整组，v98 起含 🤢 🤮） */
 const LEGACY_EMOJI_TEXTS='👋 🤚 🖐 ✋ 🖖 👌 🤏 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ 👍 👎 ✊ 👊 🤛 🤜 🙌 👏 🙏 💪 🤝 👀 💋 👄 👅 👦 👧 👨 👩 🧑 👴 👵 👶 🧒 👮 👷 🎅 🤶 🧙 🧛 🧟 🧞 🧝 👼 😈 👿 💀 👻 🤖 🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐔 🐧 🐦 🦆 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🐛 🐜 🕷 🐢 🐙 🐠 🐟 🐬 🐳 🐋 🦈 🐊 🐆 🦓 🦌 🦕 🐍 🦖 🐚 🌱 🌿 🍀 🌵 🌴 🌳 🌲 🌸 🌺 🌻 🌼 🌷 🍁 🍂 🍃 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🫐 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🍆 🥑 🥦 🥕 🌽 🌶 🥒 🍄 🥔 🍞 🧀 🥚 🍳 🥞 🧇 🥐 🥯 🍕 🍔 🍟 🌭 🥪 🥗 🍝 🍜 🍲 🍛 🍣 🍱 🍤 🍙 🍚 ☕ 🍵 🧃 🥤 🍺 🍷 🍻 🥂 🍾 🍦 🍪 🍫 🍬 🍭 🍰 🎂 🍮 🍯 🍿 🧂 ⚽ 🏀 🏈 ⚾ 🎾 🏐 🏓 🏸 🏒 🏑 🏉 🎱 🎯 🎮 🎲 🎨 🎭 🎤 🎧 🎼 🎵 🎶 🎬 🎥 📷 📸 📹 🏆 🥇 🥈 🥉 🏅 🎖 🏊 🏄 🚴 🏃 🚶 🧘 🏋 🚣 🏇 ⛷ 🏂 🪂 🤺 🥋 🥊 🎣 🧗 🚵 🏌 ⛳ 🚗 🚕 🚌 🏎 🚑 🚒 🚓 🚔 🚨 🚲 🛵 🏍 🚂 🚆 🚇 🚊 ✈️ 🛫 🛬 🚀 🛸 🚁 ⛵ 🚤 🛶 🚢 ⚓ 🚉 🗺 🧭 🏔 ⛰ 🌋 🏖 🏝 🏜 🏙 🌆 🌃 🌌 🌍 🌎 🌏 🗽 🗼 🏰 🏯 🛕 ⛪ 🕌 🏠 🏡 🏢 🏥 🏫 🏦 🏛 ⛺ 🏕 💡 🔦 🕯 📱 💻 ⌨ 🖥 🖨 📺 📻 🎙 ⏰ ⏳ ⌛ ⌚ 📅 📆 🗓 📌 📍 📎 ✂️ 📏 📐 📝 ✏️ 🖊 🖌 📚 📖 📜 📃 📄 📋 📁 📂 🗂 🗄 🔒 🔓 🔑 🔐 🔏 📔 📕 📗 📘 📙 📓 📒 🧾 💰 💴 💵 💶 💳 💸 💎 🏧 📈 📉 💹 ⚖️ 🔧 🔨 ⚙️ 🛠 🔩 🔗 ⛓ 🧲 🔬 🔭 🧪 🧬 🔮 🪄 🎩 👑 💍 💐 🎁 🎈 🎊 🏷 🎫 🎟 🧧 🧨 🧯 🧹 🧺 🧻 🧼 🧽 🚮 ♻️ ⚠️ 🚫 ⛔ ✅ ❌ ❗ ❓ 💯 ‼️ ⁉️ 🔅 🔆 ♨️ 💧 🔥 🌊 ❄️ 🌤 ⛅ 🌥 ☁️ 🌧 ⛈ 🌩 🌨 🌀 🌪 🌫 🌬 ☂️ ☃️ ⛄ ⚡ 🔋 🔌 ✨ ⭐ 🌠 ☄️ 🌈 🌙 🌛 🌜 ☀️ ♠️ ♦️ ♣️ 🃏 🎴 🀄 ✳️ ✴️ ❇️ 🔱 ⚜️ 🕊 🏳 🏴 🇨🇳 🇺🇸 🇯🇵 🇰🇷 🇬🇧 🇫🇷 🇩🇪 🇮🇹 🇪🇸 🇨🇦 🇦🇺 🇧🇷 🇮🇳 🇷🇺 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 💕 💞 💓 💗 💖 💘 💝 💟 ❣️ ♥️ 🤢 🤮'.split(' ');
 /* 情绪反应面板固定这 8 个，与字卡库/灵感拾取中用户新增的 emoji 完全无关 */
-const REACTION_EMOJIS=Object.freeze(['😀','😂','🥰','😎','🤔','😭','👍','🎉']);
+const REACTION_EMOJIS=Object.freeze(['😆','😭','🥰','😎','😋','❤️','💢','👍']);
 /* 日历小记：心情贴纸固定 8 个 emoji（不可增改），心情状态默认 12 种（用户可自行添加，添加后系统共用） */
 const DIARY_MOOD_EMOJIS=Object.freeze(['😊','🥰','😎','🤔','😢','😠','😴','🥳']);
 const DEFAULT_DIARY_STATUSES=Object.freeze(['开心','心动','平静','想念','疲惫','委屈','惊喜','感动','安心','期待','难过','满足']);
@@ -221,9 +295,17 @@ const DIARY_MIN_GAP_MIN=180,DIARY_MIN_GAP_MS=DIARY_MIN_GAP_MIN*60*1000;
 /* 信件：系统回信延迟 12-24 小时，纯随机无权重；每封回信从「字卡库/灵感拾取/拼字卡」三源中以等概率逐条抽取 10-20 条，纯文字无图片。
    letterUnread 统计未读的系统回信数（用户信不计），打开该信往来页时清零；底栏与单封仅用小圆点提示，不计数。 */
 const LETTER_REPLY_MIN_MS=12*60*60*1000,LETTER_REPLY_MAX_MS=24*60*60*1000;
+/* v183：系统主动寄信周期 3 天；每个周期内随机一个时刻寄一封，查看来信后隔 3 天开启下一周期 */
+const LETTER_PROACTIVE_CYCLE_MS=3*24*60*60*1000;
 const LETTER_REPLY_MIN_COUNT=10,LETTER_REPLY_MAX_COUNT=20;
 const LETTER_TEXT_MAX=12000,LETTER_IMG_MAX=1200;
 const DIARY_SELF_LIMIT=DIARY_CHANGE_MAX;
+/* v189：聊天消息/信件/字卡的总量上限，避免长期使用逼近 localStorage 配额（保留最新记录） */
+const MAX_MESSAGES_PER_CONV=5000,MAX_LETTERS=3000,MAX_CARDS=5000;
+/* v194：聊天消息分页——首次只渲染最近 CHAT_PAGE_SIZE 条，上滑到顶再增量加载更早的消息。
+   根治进入对话时一次性重建数千条消息 DOM、触发强制同步布局造成的卡顿。
+   每个会话各自记住已展开的条数（ui.chatVisible），切回时保留阅读进度。 */
+const CHAT_PAGE_SIZE=100;
 /* 已读不回：概率固定 15%，不可由用户调整 */
 const IGNORE_RATE=15;
 const POKE_TEXTS=['拍了拍对方的肩膀','亲了亲对方的脸','拍了拍对方的小脑袋','戳了戳对方的脸','拍了拍对方的背','给对方比了个心','拍了拍对方的头像','轻轻拍了拍对方','揉了揉对方的头发','捏了捏对方的脸','拍了拍对方的胳膊','戳了戳对方的小脑袋','给对方送了一个拥抱','拍了拍对方说加油'];
@@ -452,6 +534,7 @@ function makeDefaults(){
     defaultCardsCleared:true,  /* v134：默认字卡已清空；老存档首次加载时清掉内置默认字卡，之后不再动用户自己的卡 */
     deletedBuiltinCards:[],  /* v158：用户主动删除的内置 emoji/拍一拍文案（按文字记录），normalize 不再补回 */
     ownGroups:{},  /* v115：专属字卡的内部子分组，按联系人 convId 独立存储，与公用分组完全隔离 */
+    ownDefaultRemoved:{},  /* v207：专属联系人主动删除「默认」子分组后记住，后续不再自动补回 */
     inspOwnMigrated:false,  /* v123：老存档一次性迁移标记，用于给已存在的额外联系人补上专属灵感拾取分类 */
     /* v134：默认分组里不再放任何内置字卡；emoji 与拍一拍仍为固定内容 */
     cards:EMOJI_TEXTS.map((t,i)=>({id:uid(),text:t,image:null,group:EMOJI_GROUP,createdAt:now-100-i,blocked:false}))
@@ -465,11 +548,13 @@ function makeDefaults(){
     pendingReactions:{},
     reactionUnread:{},
     quizUnread:{},
+    quizLibrary:[],  /* v180：用户自建问卷库，空库起步，无任何预置问卷；随存档持久化 */
     diary:{},
     diaryStatuses:clone(DEFAULT_DIARY_STATUSES),
     letters:[],
     letterUnread:0,
     letterDrafts:{},  /* v160：信件草稿箱，按联系人 convId 独立暂存未寄出的信件 */
+    letterProactive:{},  /* v183：系统主动寄信周期，按联系人独立；查看来信后 3 天开启下一轮 */
     callLogs:[],  /* v163：通话记录，仅记录已接通的通话时间与时长 */
     conversations:[
       {id:uid(),type:'single',name:'对方',avatar:null,color:'#8c8c8c',messages:[],background:null}
@@ -493,7 +578,7 @@ function makeDefaults(){
       selfName:'我',otherName:'对方',selfAvatar:null,otherAvatar:null,
       showName:false,showAvatar:true,showTimestamp:true,showRead:true,timestampDefaultV1:false,
       readMode:'text',typingText:'正在输入',
-      background:null,theme:'auto',bubbleCSS:''
+      background:null,theme:'auto',palette:DEFAULT_PALETTE,bubbleCSS:''
     }
   };
 }
@@ -504,7 +589,7 @@ function normalizeMessages(list){
     const image=safeImageSrc(m.image),audio=safeMediaSrc(m.audio);
     if(!m.text&&!image&&!audio)return null;
     return {id:m.id||uid(),role:m.role==='user'?'user':'other',text:String(m.text||(audio?'语音消息':(image?'表情包':''))),ts:Number(m.ts)||Date.now(),received:m.received!==false,read:!!m.read,memberId:m.memberId||null,quote:m.quote?String(m.quote):null,quoteId:typeof m.quoteId==='string'&&m.quoteId?m.quoteId:null,type:(m.type==='poke'||m.type==='ignored'||m.type==='quiz'||m.type==='photo'||m.type==='call-end')?m.type:null,image:image,audio:audio,duration:Number(m.duration)||0,reaction:reactions[0]||null,reactions:reactions,quizId:typeof m.quizId==='string'?m.quizId:null,quiz:m.quiz&&typeof m.quiz==='object'?{title:String(m.quiz.title||''),type:m.quiz.type==='multiple'?'multiple':'single',options:Array.isArray(m.quiz.options)?m.quiz.options.map(o=>String(o)):[],status:m.quiz.status==='answered'?'answered':'waiting',answers:Array.isArray(m.quiz.answers)?m.quiz.answers.map(n=>Number(n)||0):[],at:Number(m.quiz.at)||0,answeredAt:Number(m.quiz.answeredAt)||(m.quiz.status==='answered'&&Number(m.quiz.at)>0?Number(m.quiz.at):0)}:null};
-  }).filter(Boolean);
+  }).filter(Boolean).sort((a,b)=>a.ts-b.ts).slice(-MAX_MESSAGES_PER_CONV);
 }
 function normalizeMembers(list){
   return Array.isArray(list)&&list.length?list.filter(m=>m&&m.name).map(m=>({id:m.id||uid(),name:String(m.name),avatar:safeImageSrc(m.avatar),color:safeColor(m.color)})):makeMembers();
@@ -536,6 +621,8 @@ function normalize(s){
   /* v109：字卡 owner=联系人 convId（专属字卡），空表示公用字卡库。专属字卡由用户主动导入，
      不参与默认补卡；normalize 会剔除已删除联系人的专属卡与专属分组。 */
   out.cards=Array.isArray(s.cards)?s.cards.filter(c=>c&&(c.text||c.image)).map(c=>({id:c.id||uid(),text:String(c.text||'表情包'),image:safeImageSrc(c.image),group:String(c.group||'默认'),createdAt:Number(c.createdAt)||Date.now(),blocked:!!c.blocked,owner:typeof c.owner==='string'&&c.owner?c.owner:null,cat:typeof c.cat==='string'&&c.cat?c.cat:null,subgroup:typeof c.subgroup==='string'&&c.subgroup?c.subgroup:'默认'})).filter(c=>c.text||c.image):clone(d.cards);
+  /* v189：字卡总量上限（内置表情/emoji/拍一拍在后面补入，这里先限制用户字卡） */
+  out.cards=out.cards.slice(-MAX_CARDS);
   /* v134：老存档一次性清掉内置默认字卡；只按内置文案名单清理，用户自己加的卡不动 */
   out.defaultCardsCleared=s.defaultCardsCleared===true||!Array.isArray(s.cards);
   if(!out.defaultCardsCleared){
@@ -625,6 +712,8 @@ function normalize(s){
   if(['text','check'].indexOf(out.config.readMode)<0)out.config.readMode='text';
   delete out.config.readText;
   if(['auto','light','dark'].indexOf(out.config.theme)<0)out.config.theme='auto';
+  /* v173：配色只允许内置 id 或 default，老存档与非法值统一回退默认黑白 */
+  if(out.config.palette!==DEFAULT_PALETTE&&!paletteById(out.config.palette))out.config.palette=DEFAULT_PALETTE;
   /* v108：安卓安装为独立应用后锁定手动主题——不允许「跟随系统」。
      旧数据里的 auto 在这里迁移为当前系统主题对应的固定值，避免升级后仍随系统跳变。 */
   if(out.config.theme==='auto'&&androidStandalone())out.config.theme=systemPrefersDark()?'dark':'light';
@@ -682,6 +771,22 @@ function normalize(s){
     Object.keys(s.quizUnread).forEach(cid=>{
       const conv=out.conversations.find(c=>c.id===cid),mid=s.quizUnread[cid];
       if(conv&&conv.messages.some(m=>m.id===mid&&m.type==='quiz'&&m.quiz&&m.quiz.status==='answered'))out.quizUnread[cid]=mid;
+    });
+  }
+  /* v180：问卷库——只保留用户自己保存的问卷；老存档/非法存档一律空库，不注入任何默认问卷。
+     同时限制条目数与字段长度，避免损坏的存档把 localStorage 撑爆。 */
+  out.quizLibrary=[];
+  if(Array.isArray(s.quizLibrary)){
+    const ids=new Set();
+    s.quizLibrary.slice(0,100).forEach(item=>{
+      if(!item||typeof item!=='object')return;
+      const title=String(item.title||'').trim().slice(0,200);
+      const options=(Array.isArray(item.options)?item.options:[]).map(o=>String(o||'').trim().slice(0,200)).filter(Boolean).slice(0,20);
+      if(!title||options.length<2)return;
+      const id=(typeof item.id==='string'&&item.id&&!ids.has(item.id))?item.id:uid();
+      ids.add(id);
+      const at=Number(item.createdAt)||Date.now();
+      out.quizLibrary.push({id:id,title:title,type:item.type==='multiple'?'multiple':'single',options:options,createdAt:at,updatedAt:Number(item.updatedAt)||at});
     });
   }
   /* v148：待回复按联系人独立保存；v159：改为每位一条队列，连续发言各自落地互不打断。
@@ -747,13 +852,17 @@ function normalize(s){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(k))return;
       const day=s.diary[k];if(!day||typeof day!=='object')return;
       const quota=Math.min(DIARY_CHANGE_MAX,Math.max(DIARY_CHANGE_MIN,Number(day.quota)||DIARY_CHANGE_MIN));
-      const entries=Array.isArray(day.entries)?day.entries.filter(e=>e&&typeof e==='object'&&(e.who==='self'||e.who==='other')).map(e=>({
+      const entriesRaw=Array.isArray(day.entries)?day.entries.filter(e=>e&&typeof e==='object'&&(e.who==='self'||e.who==='other')):[];
+      const entries=entriesRaw.map(e=>({
         id:e.id||uid(),who:e.who,
+        /* v182：必须保留 convId——否则下方「归属联系人」会把所有联系人的条目都塞给第一位，
+           导致对方小记条数累加超过当日 quota（看起来像突破 5 次限制） */
+        convId:typeof e.convId==='string'&&e.convId?e.convId:null,
         emoji:DIARY_MOOD_EMOJIS.indexOf(e.emoji)>=0?e.emoji:DIARY_MOOD_EMOJIS[0],
         status:String(e.status==null?'':e.status).trim().slice(0,24),
         text:String(e.text==null?'':e.text).trim().slice(0,500),
         ts:Number(e.ts)||Date.now()
-      })):[];
+      }));
       const rawSlots=Array.isArray(day.slots)?day.slots.filter(n=>Number(n)>=0&&Number(n)<1440).map(n=>Number(n)).slice(0,DIARY_CHANGE_MAX):[];
       /* 旧数据里可能残留挨得过近的时刻（如 11:38/11:39），一次性重排为满足 3 小时间隔的时刻 */
       const slots=diarySlotsValid(rawSlots,quota)?rawSlots.slice().sort((a,b)=>a-b):makeDiarySlots(quota);
@@ -771,15 +880,23 @@ function normalize(s){
       item.replyAt=Number(l.replyAt)||0;
       item.replied=!!l.replied;
       item.archived=!!l.archived;
+      /* v183：用户回信记录来源来信与所属往来线程 */
+      item.replyTo=typeof l.replyTo==='string'?l.replyTo:null;
+      item.threadId=typeof l.threadId==='string'?l.threadId:null;
       if(item.archived)item.replyAt=0;
     }else{
       item.text=String(l.text||'').slice(0,LETTER_TEXT_MAX);
-      item.toId=typeof l.toId==='string'?l.toId:null;
+      /* 老存档有 toId 的是「回信」，无 toId 的归为「系统来信」 */
+      item.kind=l.kind==='proactive'?'proactive':(l.kind==='reply'||l.toId?'reply':'proactive');
+      item.toId=item.kind==='reply'&&typeof l.toId==='string'?l.toId:null;
+      item.threadId=typeof l.threadId==='string'?l.threadId:(item.toId||null);
       item.read=!!l.read;
       item.count=Number(l.count)||0;
+      item.archived=!!l.archived;
     }
     return item;
   }):[];
+  out.letters=out.letters.slice(-MAX_LETTERS);
   out.letterUnread=out.letters.filter(l=>l.role==='system'&&!l.read).length;
   /* v160：信件草稿箱规范化。草稿按收件联系人独立，blocks 结构复用信件校验；失效收件人的草稿直接丢弃，不回流到别的联系人。 */
   out.letterDrafts={};
@@ -806,22 +923,69 @@ function normalize(s){
   /* 清理改名后残留的旧专属分组 */
   const validContactGroups=new Set(out.cards.filter(c=>c.owner).map(c=>c.group));
   out.groups=out.groups.filter(g=>!isContactGroup(g.name)||validContactGroups.has(g.name));
-  /* v115：专属子分组按联系人独立保存，删除的联系人连同其分组一起清理，每位存在的联系人至少有「默认」 */
-  const ownGroups=(out.ownGroups&&typeof out.ownGroups==='object'&&!Array.isArray(out.ownGroups))?out.ownGroups:{};
+  /* v115：专属子分组按联系人独立保存，删除的联系人连同其分组一起清理。
+     v207：若用户主动删除过「默认」，这里不再自动补回；重新建出「默认」时自动清除标记。 */
+  const ownGroups=(s.ownGroups&&typeof s.ownGroups==='object'&&!Array.isArray(s.ownGroups))?s.ownGroups:{};
+  const ownDefaultRemoved=(s.ownDefaultRemoved&&typeof s.ownDefaultRemoved==='object'&&!Array.isArray(s.ownDefaultRemoved))?s.ownDefaultRemoved:{};
   out.ownGroups={};
+  out.ownDefaultRemoved={};
   convIds.forEach(id=>{
     const raw=Array.isArray(ownGroups[id])?ownGroups[id]:[];
     const names=[],seen=new Set();
-    raw.forEach(g=>{const n=String((g&&g.name)||'').trim().slice(0,40);if(n&&n!=='默认'&&!seen.has(n)){seen.add(n);names.push(n);}});
-    out.ownGroups[id]=[{name:'默认',blocked:false}].concat(names.map(n=>({name:n,blocked:!!(raw.find(g=>g&&String(g.name).trim()===n)||{}).blocked})));
+    let hasDefault=false;
+    raw.forEach(g=>{
+      const n=String((g&&g.name)||'').trim().slice(0,40);
+      if(n==='默认'){hasDefault=true;return;}
+      if(n&&!seen.has(n)){seen.add(n);names.push(n);}
+    });
+    const removed=!!ownDefaultRemoved[id]&&!hasDefault;
+    if(removed)out.ownDefaultRemoved[id]=true;
+    const finalNames=removed?names:['默认'].concat(names);
+    out.ownGroups[id]=finalNames.map(n=>({name:n,blocked:!!(raw.find(g=>g&&String(g.name).trim()===n)||{}).blocked}));
   });
-  out.cards.forEach(c=>{if(!c.owner)return;if(!(out.ownGroups[c.owner]||[]).some(g=>g.name===c.subgroup))c.subgroup='默认';});
-  /* 日记条目归属联系人 */
+  out.cards.forEach(c=>{
+    if(!c.owner)return;
+    const groups=out.ownGroups[c.owner]||[];
+    if(!groups.some(g=>g.name===c.subgroup))c.subgroup=(groups[0]&&groups[0].name)||'未分组';
+  });
+  /* 日记条目归属联系人；v182：归属完成后按「每人每天最多 5 条」裁剪，
+     修复历史存档因 convId 丢失被合并到首位、显示超过 5 次的问题（保留最新条目） */
   Object.keys(out.diary).forEach(k=>{
-    (out.diary[k].entries||[]).forEach(e=>{e.convId=validConv(e.convId)?e.convId:primary;});
+    const day=out.diary[k],list=day.entries||[];
+    list.forEach(e=>{e.convId=validConv(e.convId)?e.convId:primary;});
+    /* 我方小记：全天最多 5 条 */
+    const self=list.filter(e=>e.who==='self').sort((a,b)=>b.ts-a.ts).slice(0,DIARY_SELF_LIMIT);
+    const selfKeep=new Set(self.map(e=>e.id));
+    /* 对方小记：按联系人分别裁剪，每人最多 5 条 */
+    const otherKeep=new Set();
+    const byConv={};
+    list.filter(e=>e.who==='other').forEach(e=>{
+      const id=e.convId||'';
+      (byConv[id]||(byConv[id]=[])).push(e);
+    });
+    Object.keys(byConv).forEach(id=>{
+      byConv[id].sort((a,b)=>b.ts-a.ts).slice(0,DIARY_CHANGE_MAX).forEach(e=>otherKeep.add(e.id));
+    });
+    day.entries=list.filter(e=>selfKeep.has(e.id)||otherKeep.has(e.id));
   });
-  /* 信件归属联系人 */
-  out.letters.forEach(l=>{l.toConvId=validConv(l.toConvId)?l.toConvId:primary;});
+  /* 信件归属联系人：v189 已删除联系人的信件直接清除，不再回流到其他联系人 */
+  out.letters=out.letters.filter(l=>validConv(l.toConvId));
+  out.letterUnread=out.letters.filter(l=>l.role==='system'&&!l.read).length;
+  /* v183：系统主动寄信周期。已删除联系人对应周期直接丢弃，其余字段收敛防止脏数据影响调度。 */
+  out.letterProactive={};
+  if(s.letterProactive&&typeof s.letterProactive==='object'&&!Array.isArray(s.letterProactive)){
+    Object.keys(s.letterProactive).forEach(cid=>{
+      if(!validConv(cid))return;
+      const raw=s.letterProactive[cid];if(!raw||typeof raw!=='object')return;
+      out.letterProactive[cid]={
+        cycleStartAt:Math.max(0,Number(raw.cycleStartAt)||0),
+        nextAt:Math.max(0,Number(raw.nextAt)||0),
+        lastLetterId:typeof raw.lastLetterId==='string'?raw.lastLetterId:null,
+        seenAt:Math.max(0,Number(raw.seenAt)||0),
+        pending:!!raw.pending
+      };
+    });
+  }
   /* v160：草稿箱归属联系人，收件人已删除的草稿一并丢弃 */
   Object.keys(out.letterDrafts).forEach(cid=>{if(!validConv(cid))delete out.letterDrafts[cid];});
   /* v163：通话记录。仅保留「已接通」的记录：必须有有效联系人、接通时间(at)与通话时长(duration>0)；
@@ -911,7 +1075,7 @@ function flushSave(){
 function saveState(){clearTimeout(saveTimer);saveTimer=setTimeout(flushSave,100);}
 
 /* ----------------------------------------------------------- small pieces */
-const ui={screen:'conversations',convId:null,draft:'',draftConv:null,draftComposing:false,typing:false,typingConv:null,typingText:'正在输入',peek:new Set(),locatedId:null,selected:new Set(),filter:TEXT_MODULE,cardGroup:'全部',query:'',moveTargets:[],pendingConfirm:null,replyTimers:{},replyBatch:{},userMsgTick:{},replyCheckTimers:{},proTimer:null,nextProactiveAt:0,keepAliveTimer:null,wakeLock:null,wakeLockGen:0,toastTimer:null,recording:null,voiceAudio:null,voicePlayingId:null,profileTarget:null,contactDraft:null,editingContactId:null,chatFrom:null,longPressAt:0,lastPokeTap:0,cardImages:[],cssDraft:null,quizDraft:null,quizTimers:{},reactionTimers:{},quoteTarget:null,call:null,callTimer:null,callIncomingTimer:null,callConnectTimer:null,callAutoHangTimer:null,callMissTimer:null,callMiniDrag:null,plusOpen:false,calYear:0,calMonth:0,calDay:null,diaryEmoji:null,diaryStatus:null,diaryText:'',diaryTimer:null,diaryNextAt:0,letterDraft:null,letterTo:null,letterView:'list',letterActiveId:null,letterTimers:{},letterQuoteExpanded:false,letterDraftExit:null,keepAliveExampleAt:0,keepAliveExampleDue:0,ownConvId:null,ownFilter:TEXT_MODULE,ownGroup:'默认',inspFilter:'global',inputCache:{},wordStatMonth:'',callLogPage:0};
+const ui={screen:'conversations',convId:null,draft:'',draftConv:null,draftComposing:false,typing:false,typingConv:null,typingText:'正在输入',peek:new Set(),locatedId:null,selected:new Set(),groupSelected:new Set(),ownGroupSelected:new Set(),filter:TEXT_MODULE,cardGroup:'全部',query:'',moveTargets:[],pendingConfirm:null,replyTimers:{},replyBatch:{},userMsgTick:{},replyCheckTimers:{},proTimer:null,nextProactiveAt:0,keepAliveTimer:null,wakeLock:null,wakeLockGen:0,toastTimer:null,recording:null,voiceAudio:null,voicePlayingId:null,profileTarget:null,contactDraft:null,editingContactId:null,chatFrom:null,longPressAt:0,lastPokeTap:0,cardImages:[],cssDraft:null,quizDraft:null,quizEditingId:null,quizTimers:{},reactionTimers:{},quoteTarget:null,call:null,callTimer:null,callIncomingTimer:null,callConnectTimer:null,callAutoHangTimer:null,callMissTimer:null,callMiniDrag:null,plusOpen:false,calYear:0,calMonth:0,calDay:null,diaryEmoji:null,diaryStatus:null,diaryText:'',diaryTimer:null,diaryNextAt:0,letterDraft:null,letterTo:null,letterView:'list',letterActiveId:null,letterTimers:{},letterQuoteExpanded:false,letterDraftExit:null,letterComposeOpen:false,letterReplyTo:null,keepAliveExampleAt:0,keepAliveExampleDue:0,ownConvId:null,ownFilter:TEXT_MODULE,ownGroup:'默认',inspFilter:'global',inputCache:{},wordStatMonth:'',wordStatConv:'',callLogPage:0,chatVisible:{},chatLoadingMore:false};
 /* v139：iOS 上中文输入法组合期间点击按钮会让输入框先失焦并把未上屏文本清空，
    导致 group-add 等从 DOM 读到空值而判定「请输入名称」。这里在 input / compositionend
    阶段把弹窗输入框的值实时缓存，按钮读取时以缓存兜底，避免 iOS 上添加分组失败。 */
@@ -972,36 +1136,77 @@ function ownCardCat(c){
   return TEXT_MODULE;
 }
 /* v115：专属子分组——每位联系人一套，存于 state.ownGroups[convId]，卡片的 subgroup 记名称。
-   与公用 state.groups 完全隔离；分组本身不参与系统回复，只用于专属页归类展示。 */
+   与公用 state.groups 完全隔离；分组本身不参与系统回复，只用于专属页归类展示。
+   v207：默认分组被用户主动删除后不再自动补回，新增卡片落到实际存在的第一个分组。 */
+const OWN_DEFAULT_GROUP='默认',OWN_FALLBACK_GROUP='未分组';
+function ownDefaultWasRemoved(id){return !!(state.ownDefaultRemoved&&state.ownDefaultRemoved[id]);}
 function ownGroupsOf(id){
   const s=state.ownGroups||(state.ownGroups={});
-  if(!Array.isArray(s[id]))s[id]=[{name:'默认',blocked:false}];
-  if(!s[id].some(g=>g.name==='默认'))s[id].unshift({name:'默认',blocked:false});
+  if(!Array.isArray(s[id]))s[id]=ownDefaultWasRemoved(id)?[]:[{name:OWN_DEFAULT_GROUP,blocked:false}];
+  if(!ownDefaultWasRemoved(id)&&!s[id].some(g=>g.name===OWN_DEFAULT_GROUP))s[id].unshift({name:OWN_DEFAULT_GROUP,blocked:false});
   return s[id];
 }
-const OWN_DEFAULT_GROUP='默认';
+function ownFallbackGroup(id){
+  const groups=ownGroupsOf(id);
+  return (groups[0]&&groups[0].name)||OWN_FALLBACK_GROUP;
+}
 function ownCardGroup(c){return (c&&c.subgroup)||OWN_DEFAULT_GROUP;}
 function ownGroupOptions(convId){
   const groups=ownGroupsOf(convId);
   return '<option value="全部" '+(ui.ownGroup==='全部'?'selected':'')+'>全部分组</option>'+
     groups.map(g=>'<option value="'+esc(g.name)+'" '+(ui.ownGroup===g.name?'selected':'')+'>'+esc(g.name)+'</option>').join('');
 }
+/* v207：分组管理多选。系统固定分组与联系人专属分组不可批量删除，其余分组（含「默认」）可选。 */
+function isPublicGroupDeletable(name){return !isSpecialGroup(name)&&!isContactGroup(name);}
+function groupSelection(scope){
+  const set=scope==='own'?(ui.ownGroupSelected||(ui.ownGroupSelected=new Set())):(ui.groupSelected||(ui.groupSelected=new Set()));
+  const c=scope==='own'?ownConv():null;
+  const names=new Set(scope==='own'?(c?ownGroupsOf(c.id).map(g=>g.name):[]):state.groups.filter(g=>isPublicGroupDeletable(g.name)).map(g=>g.name));
+  Array.from(set).forEach(n=>{if(!names.has(n))set.delete(n);});
+  return set;
+}
+function syncGroupBatchBar(scope){
+  const set=groupSelection(scope),own=scope==='own';
+  const bar=$(own?'#own-gm-batch':'#gm-batch');if(!bar)return;
+  const count=bar.querySelector('.gm-batch-count');if(count)count.textContent='已选 '+set.size+' 个';
+  const del=bar.querySelector('[data-act="'+(own?'own-group-bulk-del':'group-bulk-del')+'"]');if(del)del.disabled=set.size===0;
+  const allBtn=bar.querySelector('[data-act="'+(own?'own-group-select-all':'group-select-all')+'"]');
+  if(allBtn){
+    const c=own?ownConv():null;
+    const names=own?(c?ownGroupsOf(c.id).map(g=>g.name):[]):state.groups.filter(g=>isPublicGroupDeletable(g.name)).map(g=>g.name);
+    allBtn.textContent=(names.length&&names.every(n=>set.has(n)))?'取消全选':'全选可删';
+  }
+}
+function groupBatchHTML(scope){
+  const set=groupSelection(scope),own=scope==='own';
+  const c=own?ownConv():null;
+  const names=own?(c?ownGroupsOf(c.id).map(g=>g.name):[]):state.groups.filter(g=>isPublicGroupDeletable(g.name)).map(g=>g.name);
+  const all=names.length>0&&names.every(n=>set.has(n));
+  return '<div class="gm-batch" id="'+(own?'own-gm-batch':'gm-batch')+'">'+
+    '<button class="mini-btn" data-act="'+(own?'own-group-select-all':'group-select-all')+'">'+(all?'取消全选':'全选可删')+'</button>'+
+    '<span class="gm-batch-count">已选 '+set.size+' 个</span>'+
+    '<button class="mini-btn danger" data-act="'+(own?'own-group-bulk-del':'group-bulk-del')+'"'+(set.size?'':' disabled')+'>删除所选</button>'+
+  '</div>';
+}
 /* v115：专属子分组管理弹窗——只操作当前联系人的分组，与公用分组管理完全隔离 */
 function ownGroupManagerHTML(){
   const c=ownConv();if(!c)return '';
-  const groups=ownGroupsOf(c.id);
+  const groups=ownGroupsOf(c.id),selected=groupSelection('own');
   const rows=groups.map(g=>{
     const n=state.cards.filter(x=>x.owner===c.id&&ownCardGroup(x)===g.name).length;
-    return '<div class="group-manage-row">'+
+    return '<div class="group-manage-row'+(selected.has(g.name)?' selected':'')+'">'+
+      '<input class="gm-checkbox" type="checkbox" data-role="own-group-check" data-name="'+esc(g.name)+'"'+(selected.has(g.name)?' checked':'')+' aria-label="选择分组">'+
       '<span class="gm-name">'+esc(g.name)+'</span>'+
       '<span class="gm-count">'+n+' 张</span>'+
       (g.name===OWN_DEFAULT_GROUP?'':'<button class="icon-btn" data-act="own-group-rename" data-name="'+esc(g.name)+'" aria-label="重命名">'+ic('edit',16)+'</button>')+
-      (g.name===OWN_DEFAULT_GROUP?'':'<button class="icon-btn danger" data-act="own-group-del" data-name="'+esc(g.name)+'" aria-label="删除">'+ic('trash',16)+'</button>')+
+      '<button class="icon-btn danger" data-act="own-group-del" data-name="'+esc(g.name)+'" aria-label="删除">'+ic('trash',16)+'</button>'+
     '</div>';
   }).join('');
   return '<div class="modal-card"><h3>分组管理 · '+(c.name||'对方')+'</h3>'+
     '<div class="group-manage">'+rows+'</div>'+
+    groupBatchHTML('own')+
     '<div class="field"><label>新建分组</label><div class="gm-new"><input class="text-input" data-role="new-own-group" placeholder="输入分组名称"><button class="mini-btn primary" data-act="own-group-add">'+ic('plus',14)+'新建</button></div></div>'+
+    '<div class="join-hint">勾选分组左侧方框可批量删除；「默认」也可删除，删除后不会再自动恢复。</div>'+
     '<div class="modal-actions"><button class="btn primary" data-act="modal-close">完成</button></div></div>';
 }
 /* 未读角标：系统消息落地时 +1；正在该会话聊天页查看时不计数。
@@ -1025,6 +1230,45 @@ function clearUnread(convId){
   conv.unread=0;saveState();updateConvTabBadge();
 }
 function convMessages(conv){const c=conv||activeConv();return c&&Array.isArray(c.messages)?c.messages:[];}
+/* v194：聊天消息分页。每个会话独立记住已展开条数，默认只渲染最近 CHAT_PAGE_SIZE 条。
+   visibleChatMessages() 取末尾 N 条交给 chatListHTML，避免进入对话时一次性生成整条列表。 */
+function chatVisibleCount(convId){
+  const n=Number(ui.chatVisible&&ui.chatVisible[convId]);
+  return n>0?n:CHAT_PAGE_SIZE;
+}
+function visibleChatMessages(conv){
+  const all=convMessages(conv),n=chatVisibleCount(conv&&conv.id);
+  return all.length<=n?all:all.slice(all.length-n);
+}
+function hasEarlierMessages(conv){
+  const all=convMessages(conv);
+  return all.length>chatVisibleCount(conv&&conv.id);
+}
+/* 上滑触顶增量加载更早消息：把可见条数增加一页，重渲染后把视口锚定到原来的第一条消息，
+   避免顶部插入新节点后内容跳动。用 rAF 节流，防止 scroll 事件连续触发重复加载。 */
+function loadEarlierMessages(){
+  if(ui.chatLoadingMore||ui.screen!=='chat')return;
+  const conv=activeConv(),scroller=$('#chat-scroll');
+  if(!conv||!scroller||!hasEarlierMessages(conv))return;
+  const canvas=$('#chat-bg');
+  const firstMsg=canvas?canvas.querySelector('.msg[data-msg]'):null;
+  const anchorId=firstMsg&&firstMsg.dataset.msg;
+  const anchorTop=anchorId&&firstMsg?firstMsg.getBoundingClientRect().top:null;
+  ui.chatLoadingMore=true;
+  ui.chatVisible[conv.id]=chatVisibleCount(conv.id)+CHAT_PAGE_SIZE;
+  renderChat(true);
+  /* 重渲染后按锚点消息的新位置回补滚动量，保持用户正在看的那条不动 */
+  if(anchorId&&anchorTop!=null){
+    requestAnimationFrame(()=>{
+      const el=$$('[data-msg]').find(x=>x.dataset.msg===anchorId);
+      const s=$('#chat-scroll');
+      if(el&&s){const delta=el.getBoundingClientRect().top-anchorTop;if(delta)s.scrollTop+=delta;}
+      ui.chatLoadingMore=false;
+    });
+  }else{
+    ui.chatLoadingMore=false;
+  }
+}
 function syncConfigToConv(conv){
   if(!conv)return;
   state.config.groupChat=conv.type==='group';
@@ -1037,12 +1281,50 @@ function toast(msg){
   r.innerHTML='<div class="toast">'+esc(msg)+'</div>';
   clearTimeout(ui.toastTimer);ui.toastTimer=setTimeout(()=>{r.innerHTML='';},2100);
 }
-function showModal(html){
+/* v189：门禁弹窗（密码 / 开屏公告）单独走全屏白底样式，普通弹窗保持原有底部卡片。
+   门禁期间给背景容器加 inert + aria-hidden，并用 Tab 焦点陷阱把键盘焦点锁在弹窗内，
+   未输入正确密码前既看不见、也 Tab 不到背景控件。 */
+const GATE_BG_IDS=['app','call-root','toast-root','file-input','splash'];
+function setGateBackground(on){
+  GATE_BG_IDS.forEach(id=>{
+    const el=$('#'+id);if(!el)return;
+    try{
+      if(on){el.setAttribute('inert','');el.setAttribute('aria-hidden','true');}
+      else{el.removeAttribute('inert');el.removeAttribute('aria-hidden');}
+    }catch(e){}
+  });
+}
+function setGateRoot(on){
+  const r=$('#modal-root');if(!r)return;
+  if(on){r.classList.add('password-mode');r.style.zIndex='999';}
+  else{r.classList.remove('password-mode');r.style.zIndex='';}
+  setGateBackground(on);
+}
+function gateFocusTrap(e){
+  const r=$('#modal-root');
+  if(!r||!r.classList.contains('password-mode'))return;
+  if(e.key==='Escape'){if(e.preventDefault)e.preventDefault();return;}
+  if(e.key!=='Tab')return;
+  const f=$$('button:not([disabled]),input:not([disabled]),[tabindex]:not([tabindex="-1"])',r);
+  if(!f.length){if(e.preventDefault)e.preventDefault();return;}
+  const first=f[0],last=f[f.length-1],idx=f.indexOf(document.activeElement);
+  if(e.shiftKey&&(idx<=0)){e.preventDefault();last.focus();}
+  else if(!e.shiftKey&&(idx===f.length-1||idx<0)){e.preventDefault();first.focus();}
+}
+/* v190：统一安全聚焦。移动端浏览器默认会在聚焦输入框时滚动页面使元素可见，
+   配合虚拟键盘弹起会造成整页上下跳动；preventScroll 让输入框获得焦点但不触发任何滚动。 */
+function safeFocus(el){
+  if(!el||!el.focus)return;
+  try{el.focus({preventScroll:true});}catch(e){try{el.focus();}catch(_){}}
+}
+function showModal(html,gate){
   const r=$('#modal-root');r.innerHTML='<div class="overlay" data-act="modal-close"></div>'+html;
+  setGateRoot(!!gate);
   requestAnimationFrame(()=>r.classList.add('open'));
 }
 function closeModal(){
   const r=$('#modal-root');r.classList.remove('open');
+  setGateRoot(false);
   setTimeout(()=>{if(!r.classList.contains('open'))r.innerHTML='';},220);
 }
 function confirmBox(title,text,yes){
@@ -1120,26 +1402,29 @@ function showAnnouncement(){
   if(!passwordUnlocked())return;
   if(announcementShown||gateDone.announcement)return;
   announcementShown=true;
-  showModal('<div class="modal-card"><h3>公告</h3><p>'+esc(ANNOUNCEMENT_TEXT).replace(/\r?\n/g,'<br>')+'</p><div class="modal-actions"><button class="btn primary" data-act="announcement-ack">我已知晓</button></div></div>');
+  /* v189：开屏公告与密码同属门禁，使用全屏白底；确认后由 closeModal 同步清理门禁状态 */
+  showModal('<div class="modal-card announcement-gate"><h3>公告</h3><p>'+esc(ANNOUNCEMENT_TEXT).replace(/\r?\n/g,'<br>')+'</p><div class="modal-actions"><button class="btn primary" data-act="announcement-ack">我已知晓</button></div></div>',true);
   const ov=$('#modal-root .overlay');if(ov)ov.removeAttribute('data-act');
 }
 /* v136：网站密码界面。浏览器/桌面安装容器内验证一次后不再弹出；刷新、新开网页也不会再出现。
-   弹层层级高于开屏动画，未通过时遮罩不可点、公告也不会弹出。 */
+   v187：开屏动画结束后才弹出，不再压在开场画面上；未通过时遮罩不可点、公告也不会弹出。
+   v188：改为全屏白色门禁页，输入密码前完全遮住网站内容；暗黑模式下也保持白底黑字。
+   注意：本应用是纯前端离线程序，密码与校验逻辑都在本地代码里，只能防止误触/随意翻看，
+   不是安全边界；查看源码即可绕过，请勿用它保护敏感数据。 */
 const SITE_PASSWORD='261129';
 let siteUnlocked=false;
 function passwordUnlocked(){return siteUnlocked||gateDone.password;}
 function showPasswordGate(){
   if(passwordUnlocked())return;
-  const root=$('#modal-root');if(root)root.style.zIndex='999';
-  showModal('<div class="modal-card"><h3>网站密码</h3>'+
+  showModal('<div class="modal-card password-gate"><h3>网站密码</h3>'+
     '<p class="modal-hint">请输入密码后进入</p>'+
     '<input class="text-input" data-role="site-password" type="password" inputmode="numeric" autocomplete="off" placeholder="密码">'+
     '<p class="modal-hint" data-role="site-password-error" style="color:#b45c5c;margin-top:9px"></p>'+
-    '<div class="modal-actions"><button class="btn primary" data-act="site-password-submit">进入</button></div></div>');
+    '<div class="modal-actions"><button class="btn primary" data-act="site-password-submit">进入</button></div></div>',true);
   const ov=$('#modal-root .overlay');if(ov)ov.removeAttribute('data-act');
   const box=$('#modal-root .modal-card'),inp=box&&$('[data-role=site-password]',box);
   if(inp){
-    setTimeout(()=>inp.focus(),120);
+    setTimeout(()=>safeFocus(inp),120);
     inp.addEventListener('keydown',e=>{if(e.key==='Enter')submitSitePassword(box);});
   }
 }
@@ -1149,13 +1434,12 @@ function submitSitePassword(box){
   if(inp&&inp.value.trim()===SITE_PASSWORD){
     siteUnlocked=true;
     gateDone.password=true;persistGateDone();
-    const root=$('#modal-root');if(root)root.style.zIndex='';
     closeModal();
     showAnnouncement();
     return;
   }
   if(err)err.textContent='密码错误，请重新输入';
-  if(inp){inp.value='';inp.focus();}
+  if(inp){inp.value='';safeFocus(inp);}
 }
 function openPokeModal(){
   const conv=activeConv();if(!conv)return;
@@ -1237,7 +1521,11 @@ function addCards(list){
     if(image&&!owner)group=STICKER_GROUP;
     else if(owner)group=contactGroupName(convById(owner));
     let subgroup=String(item.subgroup||OWN_DEFAULT_GROUP).trim().slice(0,40)||OWN_DEFAULT_GROUP;
-    if(owner&&!(state.ownGroups&&state.ownGroups[owner]||[]).some(g=>g.name===subgroup))subgroup=OWN_DEFAULT_GROUP;
+    if(owner){
+      const groups=ownGroupsOf(owner);
+      if(!groups.length)groups.push({name:OWN_FALLBACK_GROUP,blocked:false});
+      if(!groups.some(g=>g.name===subgroup)||(subgroup===OWN_DEFAULT_GROUP&&ownDefaultWasRemoved(owner)))subgroup=(groups[0]&&groups[0].name)||OWN_FALLBACK_GROUP;
+    }
     const text=String(item.text||(image?'表情包':'')).trim();
     if(!text&&!image)return;
     const k=cardDedupKey({image:image,text:text});
@@ -1250,11 +1538,11 @@ function addCards(list){
   return {added:added,dup:dup};
 }
 function parseCardText(text){
-  let group='默认';const out=[];
+  let group='默认',explicit=false;const out=[];
   String(text||'').split(/\r?\n/).forEach(line=>{
     const m=line.match(/^\s*【(.+?)】\s*$/)||line.match(/^\s*\[(.+?)\]\s*$/);
-    if(m){group=m[1].trim()||'默认';return;}
-    const t=line.trim();if(t)out.push({text:t,group:group});
+    if(m){group=m[1].trim()||'默认';explicit=true;return;}
+    const t=line.trim();if(t)out.push({text:t,group:group,groupExplicit:explicit});
   });
   return out;
 }
@@ -1320,9 +1608,11 @@ function saveNav(patch){
       convId:ui.convId||cur.convId||null,
       scroll:typeof (patch&&patch.scroll)==='number'?patch.scroll:(sc?sc.scrollTop:(typeof cur.scroll==='number'?cur.scroll:0)),
       sysDark:BOOT_DARK,
+      /* v194：把当前会话的分页展开条数随导航快照保存，重建后按同一窗口恢复滚动位置 */
+      chatVisible:ui.convId&&ui.chatVisible&&ui.chatVisible[ui.convId]?ui.chatVisible[ui.convId]:(typeof cur.chatVisible==='number'?cur.chatVisible:0),
       ts:Date.now()
     };
-    if(patch)Object.keys(patch).forEach(k=>{if(k!=='scroll')data[k]=patch[k];});
+    if(patch)Object.keys(patch).forEach(k=>{if(k!=='scroll'&&k!=='chatVisible')data[k]=patch[k];});
     localStorage.setItem(NAV_KEY,JSON.stringify(data));
   }catch(e){}
 }
@@ -1330,15 +1620,15 @@ function saveNav(patch){
    切换状态栏颜色（运行期 JS 改单条 content 在 Android 上不可靠）。仅当处于开屏阶段或用户
    手动指定浅色/深色时，才在 head 最前面插一条无 media 的覆盖 meta 接管。 */
 let themeOverrideMeta=null;
-function syncThemeColor(dark,splashVisible,mode){
+function syncThemeColor(dark,splashVisible,mode,paletteBg){
   const head=document.head;
   if(!head)return;
-  const needOverride=!!(splashVisible||mode==='dark'||mode==='light');
+  const needOverride=!!(splashVisible||mode==='dark'||mode==='light'||paletteBg);
   if(!needOverride){
     if(themeOverrideMeta){try{themeOverrideMeta.remove();}catch(e){}themeOverrideMeta=null;}
     return;
   }
-  const color=splashVisible?'#ffffff':(mode==='dark'?'#141414':'#ffffff');
+  const color=splashVisible?'#ffffff':(mode==='dark'?'#141414':(paletteBg||'#ffffff'));
   if(!themeOverrideMeta){
     themeOverrideMeta=document.createElement('meta');
     themeOverrideMeta.setAttribute('name','theme-color');
@@ -1364,6 +1654,34 @@ function applyChatBackground(){
     bg.style.backgroundImage=veil+'url("'+bgSrc+'")';
   }else bg.style.backgroundImage='';
 }
+/* v173：把配色映射到站点语义色变量。深→浅四阶分别用于强调、描边、气泡与底色。
+   只在浅色主题写入内联变量；暗黑模式一律清除，保证暗黑外观完全不变。 */
+const PALETTE_VARS=['--outer','--bg','--surface','--surface-2','--muted','--line','--line-strong',
+  '--bubble-mine','--bubble-theirs','--shadow','--switch-off','--surface-50','--line-50','--accent'];
+function applyPalette(dark){
+  const root=document.documentElement.style;
+  const p=paletteById(state.config.palette);
+  /* v174：仅在浅色 + 非默认配色时打标记，用来提高说明文字的可读性；默认/暗黑保持原样 */
+  document.documentElement.classList.toggle('palette-active',!!p&&!dark);
+  if(dark||!p){PALETTE_VARS.forEach(k=>root.removeProperty(k));return null;}
+  const main=p.colors[0],mid=p.colors[1],light=p.colors[2],pale=p.colors[3];
+  root.setProperty('--outer',light);
+  root.setProperty('--bg',pale);
+  root.setProperty('--surface',pale);
+  root.setProperty('--surface-2',light);
+  root.setProperty('--muted',paletteDarken(main,.58));
+  root.setProperty('--line',paletteRGBA(mid,.45));
+  root.setProperty('--line-strong',paletteRGBA(main,.55));
+  /* v175：对方气泡恒为白色；我方气泡用加深后的主色，保证白字可读且随配色变化 */
+  root.setProperty('--bubble-mine',paletteDarken(main,.72));
+  root.setProperty('--bubble-theirs','#ffffff');
+  root.setProperty('--shadow','0 12px 34px '+paletteRGBA(main,.14));
+  root.setProperty('--switch-off',light);
+  root.setProperty('--surface-50',paletteRGBA(pale,.5));
+  root.setProperty('--line-50',paletteRGBA(mid,.45));
+  root.setProperty('--accent',main);
+  return p;
+}
 function applyAppearance(){
   const c=state.config;
   const dark=c.theme==='dark'||(c.theme==='auto'&&systemPrefersDark());
@@ -1378,10 +1696,12 @@ function applyAppearance(){
   const splashVisible=!!splash&&!splash.classList.contains('hide');
   const sb=$('meta[name=apple-mobile-web-app-status-bar-style]');
   if(sb)sb.content=(dark&&!splashVisible)?'black-translucent':'default';
-  syncThemeColor(dark,splashVisible,c.theme);
   /* 字号、配色与字体固定由样式表控制，清除旧版本可能残留的覆盖 */
   const root=document.documentElement.style;
   ['--accent','--fs','--font-base','--font-bubble'].forEach(k=>root.removeProperty(k));
+  /* v173：浅色主题套用所选配色；暗黑模式不写任何覆盖变量，保持原样 */
+  const pal=applyPalette(dark);
+  syncThemeColor(dark,splashVisible,c.theme,pal&&pal.colors[3]);
   let st=$('#custom-style');
   if(!st){st=document.createElement('style');st.id='custom-style';document.head.appendChild(st);}
   /* 气泡代码只编译到聊天区；预览使用同一编译函数，仅作用域不同 */
@@ -1547,8 +1867,10 @@ function finalizeVoice(r){
       convMessages(conv).push(msg);
       maybeSystemReaction(msg.id,conv.id);
       const draftEl=$('#draft');if(draftEl){draftEl.value='';if(!ui.draftComposing)autoGrow(draftEl);}
-      ui.draft='';ui.draftConv=conv.id;saveState();playSendSound();triggerReply(false,conv.id);renderChat();
-      const d=$('#draft');if(d)try{d.focus();}catch(e){}
+      ui.draft='';ui.draftConv=conv.id;saveState();playSendSound();
+      if(!appendUserMessageDOM(msg,conv))renderChat();
+      triggerReply(false,conv.id);
+      const d=$('#draft');safeFocus(d);
     };
     reader.onerror=()=>toast('录音失败');
     reader.readAsDataURL(blob);
@@ -1843,8 +2165,11 @@ function diaryConvIds(){return (state.conversations||[]).filter(c=>c.type!=='gro
 function systemDiaryText(convId){
   const spell=!!state.config.spellEnabled;
   /* v111：按联系人取字卡池，专属小记只用公用卡 + 该联系人自己的专属卡 */
-  const cards=cardPool(convId);
-  const insp=inspirationPool(convId);
+  const parts=cardPoolParts(convId);
+  const cards=parts.cards;
+  /* v171：灵感拾取关闭时公共与专属灵感都不参与系统日记，与聊天/信件保持一致。
+     这里必须走 cardPoolParts（已按开关过滤），不能直接调 inspirationPool 绕过开关。 */
+  const insp=parts.insp;
   const pool=[];
   if(cards.length)pool.push(()=>{const p=cards[Math.floor(Math.random()*cards.length)];return String(p.text||'').trim();});
   if(spell)pool.push(()=>spellText());
@@ -1891,10 +2216,13 @@ function nextDiarySlotMs(day,afterMin){
   const future=day.slots.filter(min=>min>nowMin).sort((a,b)=>a-b);
   if(!future.length)return 0;
   const slotAt=new Date(now.getFullYear(),now.getMonth(),now.getDate(),Math.floor(future[0]/60),future[0]%60,0).getTime();
-  let next=slotAt;
-  /* 任一联系人距上次记录不足 3 小时，则顺延到最早可写时刻 */
-  diaryConvIds().forEach(id=>{next=Math.max(next,lastSystemDiaryTs(id)+DIARY_MIN_GAP_MS);});
-  return next;
+  /* v189：每位联系人独立计算最早可写时刻，取所有仍未满额度联系人中的最小值。
+     旧逻辑对所有联系人取 max，只要第一位刚写过就把其他联系人一并推迟到 3 小时后。 */
+  const ids=diaryConvIds().filter(id=>otherDiaryCount(todayKey(),id)<day.quota);
+  if(!ids.length)return slotAt;
+  let next=Infinity;
+  ids.forEach(id=>{next=Math.min(next,Math.max(slotAt,lastSystemDiaryTs(id)+DIARY_MIN_GAP_MS));});
+  return next===Infinity?slotAt:next;
 }
 function scheduleDiaryWrites(){
   clearTimeout(ui.diaryTimer);ui.diaryTimer=null;ui.diaryNextAt=0;
@@ -2837,6 +3165,30 @@ function captureInspiration(text,convId){
   saveState();
   return true;
 }
+/* v111：发送时只在消息流末尾增量追加一条消息，避免 renderChat() 全量重建整条列表
+   造成输入卡顿与输入法组合被打断。仅在聊天页、当前会话且消息容器完整时走增量路径；
+   其余情形（不在聊天页、容器缺失、会话切换中）一律回退 renderChat()。 */
+function appendUserMessageDOM(msg,conv){
+  const canvas=$('#chat-bg'),scroller=$('#chat-scroll');
+  if(ui.screen!=='chat'||!conv||ui.convId!==conv.id||!canvas||!scroller)return false;
+  const list=convMessages(conv);
+  const prev=list.length>1?list[list.length-2]:null;
+  const empty=canvas.querySelector('.empty-chat');
+  if(empty)empty.remove();
+  let html='';
+  /* 与 chatListHTML() 保持一致的 ≥30 分钟时间分割线，只在渲染层插入 */
+  if(prev&&(Number(msg.ts)||0)-(Number(prev.ts)||0)>=30*60000){
+    const d=new Date(Number(msg.ts)||0);
+    const label=(d.getMonth()+1)+'月'+d.getDate()+'日 '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+    html+='<div class="chat-divider" role="separator" aria-label="时间分割线"><span>'+label+'</span></div>';
+  }
+  html+=messageHTML(msg);
+  canvas.insertAdjacentHTML('beforeend',html);
+  /* 发送后清掉输入栏上方的待发送引用条，输入框节点本身保持不动 */
+  const q=$('#screen-chat .quote-compose');if(q)q.remove();
+  scrollBottom(null);
+  return true;
+}
 function addUserMessage(text,convId){
   const conv=convById(convId)||activeConv();if(!conv)return;
   const quoteTarget=ui.quoteTarget&&ui.quoteTarget.convId===conv.id?ui.quoteTarget:null;
@@ -2846,9 +3198,10 @@ function addUserMessage(text,convId){
   maybeSystemReaction(msg.id,conv.id);
   ui.quoteTarget=null;ui.peek.clear();
   const old=$('#draft');if(old){old.value='';if(!ui.draftComposing)autoGrow(old);}
-  ui.draft='';ui.draftConv=conv.id;saveState();renderChat();
+  ui.draft='';ui.draftConv=conv.id;saveState();
+  if(!appendUserMessageDOM(msg,conv))renderChat();
   triggerReply(false,conv.id);
-  const d=$('#draft');if(d)try{d.focus();}catch(e){}
+  const d=$('#draft');safeFocus(d);
 }
 /* ------------------------------------------------------------ questionnaire */
 function replySec(v,u){return Math.max(0,Number(v)||0)*((u==='m')?60:1);}
@@ -2858,20 +3211,80 @@ function quizDelayMs(){
   if(hi<lo){const t=lo;lo=hi;hi=t;}
   return (lo+Math.random()*(hi-lo))*1000;
 }
-function renderQuizEditor(){
-  const d=ui.quizDraft;if(!d)return;
+function quizEditorHTML(){
+  const d=ui.quizDraft;if(!d)return '';
+  const editing=!!ui.quizEditingId;
   const types='<button class="rate-btn '+(d.type==='single'?'active':'')+'" data-act="quiz-type" data-val="single">单选</button><button class="rate-btn '+(d.type==='multiple'?'active':'')+'" data-act="quiz-type" data-val="multiple">多选</button>';
   const opts=(d.options||[]).map((o,i)=>'<div class="quiz-opt-edit"><span class="quiz-key">'+(i+1)+'</span><input class="text-input" data-role="quiz-opt" data-idx="'+i+'" value="'+esc(o)+'" placeholder="选项 '+(i+1)+'"><button class="icon-btn danger" data-act="quiz-opt-del" data-idx="'+i+'">'+ic('trash',15)+'</button></div>').join('');
-  showModal('<div class="modal-card quiz-editor"><h3>新建问卷</h3>'+
-    '<p class="modal-hint">创建问题与答案，发送后系统将在设定时间随机作答</p>'+
+  return '<div class="modal-card quiz-editor">'+
+    '<div class="quiz-editor-head"><h3>'+(editing?'编辑问卷':'新建问卷')+'</h3>'+
+      '<button class="icon-btn quiz-lib-entry" data-act="quiz-library" title="问卷库" aria-label="问卷库">'+ic('archive',19)+'</button></div>'+
+    '<p class="modal-hint">创建问题与答案，发送后系统将在设定时间随机作答；可存入问卷库下次直接使用</p>'+
     '<div class="field"><label>问题</label><input class="text-input" data-role="quiz-title" value="'+esc(d.title)+'" placeholder="输入你的问题"></div>'+
     '<div class="field"><label>类型</label><div class="rate-toggle">'+types+'</div></div>'+
     '<div class="field"><label>答案选项</label><div class="quiz-opt-edit-list">'+opts+'</div><button class="mini-btn" data-act="quiz-opt-add">'+ic('plus',14)+'添加选项</button></div>'+
-    '<div class="modal-actions"><button class="btn ghost" data-act="quiz-cancel">取消</button><button class="btn primary" data-act="quiz-send-now">发送</button></div></div>');
+    '<div class="quiz-editor-save"><button class="btn primary" data-act="quiz-lib-save">'+ic('archive',15)+(editing?'保存修改':'保存当前问卷')+'</button></div>'+
+    '<div class="modal-actions"><button class="btn ghost" data-act="quiz-cancel">关闭</button><button class="btn primary" data-act="quiz-send-now">发送</button></div></div>';
 }
+function renderQuizEditor(){const html=quizEditorHTML();if(html)showModal(html);}
 function openQuizEditor(){
-  ui.quizDraft={title:'',type:'single',options:['','']};
+  /* v180：保留上一次的问题与选项，关掉弹窗或发送后再次打开仍是上次内容 */
+  if(!ui.quizDraft)ui.quizDraft={title:'',type:'single',options:['','']};
   renderQuizEditor();
+}
+/* v180：问卷库——只存用户自己保存的问卷，空库起步；所有内容随 state 持久化，刷新后仍在 */
+function quizLibraryHTML(){
+  const list=state.quizLibrary||[];
+  const rows=list.length?list.map(item=>{
+    const preview=item.options.slice(0,3).join('、')+(item.options.length>3?'…':'');
+    return '<div class="quiz-lib-item">'+
+      '<button class="quiz-lib-main" data-act="quiz-lib-use" data-id="'+esc(item.id)+'">'+
+        '<span class="quiz-lib-title">'+esc(item.title)+'</span>'+
+        '<span class="quiz-lib-sub">'+(item.type==='multiple'?'多选':'单选')+' · '+item.options.length+' 个选项 · '+esc(preview)+'</span>'+
+      '</button>'+
+      '<button class="icon-btn quiz-lib-edit" data-act="quiz-lib-edit" data-id="'+esc(item.id)+'" title="编辑" aria-label="编辑问卷">'+ic('edit',16)+'</button>'+
+      '<button class="icon-btn danger quiz-lib-del" data-act="quiz-lib-del" data-id="'+esc(item.id)+'" title="删除" aria-label="删除问卷">'+ic('trash',16)+'</button>'+
+    '</div>';
+  }).join(''):'<div class="quiz-lib-empty">问卷库还是空的<br>在编辑器填好问卷后点「保存当前问卷」<br>这里不会预置任何问卷</div>';
+  return '<div class="modal-card quiz-library">'+
+    '<div class="quiz-editor-head"><h3>问卷库</h3>'+
+      '<button class="icon-btn quiz-lib-entry" data-act="quiz-lib-back" title="返回编辑" aria-label="返回编辑">'+ic('back',19)+'</button></div>'+
+    '<p class="modal-hint">已保存 '+list.length+' 份。点问卷载入、点铅笔编辑；内容一直保留在本机，刷新后仍在。</p>'+
+    '<div class="quiz-lib-list">'+rows+'</div></div>';
+}
+function renderQuizLibrary(){showModal(quizLibraryHTML());}
+function saveDraftToLibrary(){
+  const q=buildQuizFromDraft();if(!q)return;
+  if(!Array.isArray(state.quizLibrary))state.quizLibrary=[];
+  const now=Date.now();
+  /* v181：编辑模式下保存 → 更新原问卷，不新增重复条目；否则新增一份 */
+  const editingId=ui.quizEditingId;
+  if(editingId){
+    const idx=state.quizLibrary.findIndex(x=>x.id===editingId);
+    if(idx>=0){
+      state.quizLibrary[idx]={id:editingId,title:q.title,type:q.type,options:q.options,createdAt:state.quizLibrary[idx].createdAt||now,updatedAt:now};
+      ui.quizEditingId=null;saveState();renderQuizEditor();toast('已保存修改');return;
+    }
+    ui.quizEditingId=null;
+  }
+  if(state.quizLibrary.length>=100){toast('问卷库已满，最多保存 100 份');return;}
+  state.quizLibrary.push({id:q.id,title:q.title,type:q.type,options:q.options,createdAt:now,updatedAt:now});
+  saveState();renderQuizEditor();toast('已保存到问卷库');
+}
+function loadQuizFromLibrary(id,edit){
+  const item=(state.quizLibrary||[]).find(x=>x.id===id);
+  if(!item){toast('问卷不存在');return;}
+  ui.quizDraft={title:item.title,type:item.type,options:item.options.slice()};
+  ui.quizEditingId=edit?id:null;
+  renderQuizEditor();toast(edit?'可修改后点「保存修改」':'已载入问卷');
+}
+function deleteQuizFromLibrary(id){
+  confirmBox('删除问卷','确定从问卷库删除这份问卷吗？',()=>{
+    const list=state.quizLibrary||[];
+    const i=list.findIndex(x=>x.id===id);
+    if(i>=0){list.splice(i,1);if(ui.quizEditingId===id)ui.quizEditingId=null;saveState();}
+    renderQuizLibrary();toast('已删除');
+  });
 }
 function plusPanelHTML(){
   return '<div class="plus-panel" id="plus-panel">'+
@@ -3002,6 +3415,9 @@ function clearRuntimeTimers(){
     delete ui.replyTimers[cid];
   });
   Object.keys(ui.replyBatch||{}).forEach(cid=>{(ui.replyBatch[cid]||[]).forEach(k=>clearTimeout(k));delete ui.replyBatch[cid];});
+  /* 8 秒回复判定窗同样属于运行时定时器，重置/导入时必须清掉，避免旧窗口对新 state 判定 */
+  Object.keys(ui.replyCheckTimers||{}).forEach(cid=>clearTimeout(ui.replyCheckTimers[cid]));
+  ui.replyCheckTimers={};state.replyChecks={};
   state.pendingReplies={};ui.userMsgTick={};
   clearTimeout(ui.proTimer);ui.proTimer=null;ui.nextProactiveAt=0;
   clearTimeout(ui.diaryTimer);ui.diaryTimer=null;ui.diaryNextAt=0;
@@ -3098,6 +3514,15 @@ function findQuoteSourceId(m,conv){
 /* 定位高亮：单一定时器管理，避免连续定位时旧定时器提前清掉新高亮 */
 function highlightLocatedMessage(msgId){
   clearTimeout(ui.locateTimer);
+  /* v194：目标消息可能落在分页窗口之外（旧的问卷/表情回应/引用原文）。先把可见条数扩展到
+     足以包含该消息，否则 renderChat 后 DOM 里根本没有它，定位会静默失败。 */
+  const conv=activeConv();
+  if(conv){
+    const all=convMessages(conv),idx=all.findIndex(x=>x.id===msgId);
+    if(idx>=0&&all.length-idx>chatVisibleCount(conv.id)){
+      ui.chatVisible[conv.id]=all.length-idx+CHAT_PAGE_SIZE;
+    }
+  }
   ui.peek.clear();ui.peek.add(msgId);ui.locatedId=msgId;
   renderChat(true);
   const el=$$('[data-msg]').find(x=>x.dataset.msg===msgId);if(el)requestAnimationFrame(()=>el.scrollIntoView({block:'center',behavior:'smooth'}));
@@ -3159,6 +3584,22 @@ function buildScreens(){
 /* 底栏自愈：Android 深浅模式切换会重建 WebAPK 的 Activity，个别机型重建后
    body 的 hide-tabs 状态或 #tabbar 节点可能与当前页面不同步，导致对话列表页底栏消失。
    每次渲染/回到前台都校正一次：缺节点则补建，hide-tabs 严格由 ui.screen 决定，选中态对齐当前页。 */
+/* v206：按机型实测安全区并回写 CSS 变量。env() 在部分 WebView/独立 App 里返回 0，
+   仅靠 CSS 会把底栏压进手势区；这里用一个临时探针读取真实值，失败时保持 0，底栏仍完整贴底。 */
+function syncLayoutMetrics(){
+  const root=document.documentElement;
+  let safe=0;
+  try{
+    const probe=document.createElement('div');
+    probe.style.cssText='position:fixed;left:-9999px;bottom:0;width:1px;height:env(safe-area-inset-bottom,0px);pointer-events:none';
+    document.body.appendChild(probe);
+    const rect=probe.getBoundingClientRect?probe.getBoundingClientRect():null;
+    if(rect&&rect.height>0&&rect.height<200)safe=rect.height;
+    probe.remove();
+  }catch(e){}
+  if(root&&root.style&&root.style.setProperty)root.style.setProperty('--safe-bottom',Math.round(safe)+'px');
+  ensureTabbar();
+}
 function ensureTabbar(){
   const dev=$('.device');if(!dev)return;
   /* v107：以实际激活的页面节点为准。真机重建后 ui.screen 可能与 DOM 不同步，
@@ -3166,18 +3607,24 @@ function ensureTabbar(){
   const active=document.querySelector('.screen.active');
   const screen=active?active.id.replace(/^screen-/,'') : ui.screen;
   const chat=screen==='chat';
-  /* 个别机型重建后 --tabh 内联/继承值丢失，底栏只剩安全区高度：补一个固定兜底值 */
-  try{
-    const root=document.documentElement;
-    const v=parseFloat(getComputedStyle(root).getPropertyValue('--tabh'));
-    if(!v||v<40)root.style.setProperty('--tabh','60px');
-  }catch(e){}
+  /* v206：底栏高度只锁 60px 内容区；安全区通过整条底栏上移处理，
+     不再塞进内部 padding。这样任何机型下图标+文字都完整落在可视区内。 */
   let bar=$('#tabbar');
   if(!bar||!dev.contains(bar)){dev.insertAdjacentHTML('beforeend',tabbarHTML());bar=$('#tabbar');}
   document.body.classList.toggle('hide-tabs',chat);
-  /* 非聊天页若底栏高度塌陷（按钮不可见），重建节点恢复 */
   if(bar&&!chat){
-    try{if(bar.offsetHeight<40){bar.remove();dev.insertAdjacentHTML('beforeend',tabbarHTML());bar=$('#tabbar');}}catch(e){}
+    try{
+      bar.style.bottom='var(--safe-bottom)';
+      bar.style.minHeight='60px';bar.style.height='60px';bar.style.paddingBottom='0';
+      $$('.tab',bar).forEach(t=>{t.style.height='60px';});
+      const real=bar.getBoundingClientRect?bar.getBoundingClientRect().height:bar.offsetHeight;
+      if(typeof real==='number'&&real<59){
+        bar.remove();dev.insertAdjacentHTML('beforeend',tabbarHTML());
+        bar=$('#tabbar');bar.style.bottom='var(--safe-bottom)';
+        bar.style.minHeight='60px';bar.style.height='60px';bar.style.paddingBottom='0';
+        $$('.tab',bar).forEach(t=>{t.style.height='60px';});
+      }
+    }catch(e){}
   }
   const tabName=chat?'conversations':((screen==='inspiration'||screen==='owncards')?'cards':screen);
   $$('.tab').forEach(t=>t.classList.toggle('active',t.dataset.screen===tabName));
@@ -3277,7 +3724,7 @@ function messageHTML(m){
     const q=m.quiz,answered=q.status==='answered',chosen=q.answers||[];
     const opts=(q.options||[]).map((o,i)=>'<div class="quiz-opt'+(chosen.indexOf(i)>=0?' chosen':'')+'"><span class="quiz-mark">'+(chosen.indexOf(i)>=0?ic('check',13):(q.type==='multiple'?'□':'○'))+'</span><span>'+esc(o)+'</span></div>').join('');
     return '<div class="msg message mine quiz-msg'+(peek?' peek':'')+'" data-msg="'+esc(m.id)+'">'+
-      (c.showAvatar?avatarHTML(avatar,name,color,32):'')+
+      (c.showAvatar?'<div class="avatar-col">'+avatarHTML(avatar,name,color,32)+'<span class="ts">'+fmtTime(m.ts)+'</span></div>':'')+
       '<div class="msg-body">'+
         (c.showName?'<div class="msg-name">'+esc(name)+'</div>':'')+
         bubbleWrapHTML('<div class="quiz-card"><div class="quiz-head">'+ic('cards',14)+'<span>问卷 · '+(q.type==='multiple'?'多选':'单选')+'</span></div>'+
@@ -3286,7 +3733,7 @@ function messageHTML(m){
           '<div class="quiz-status"><span>'+(answered?'系统已随机作答，答案不可修改':'等待系统作答…')+'</span>'+
             (answered&&q.answeredAt?'<span class="quiz-time">'+fmtTime(q.answeredAt)+'</span>':'')+'</div>'+
         '</div>',m)+
-        '<div class="meta">'+readStatusHTML(m,c)+'<span class="ts">'+fmtTime(m.ts)+'</span></div>'+
+        '<div class="meta">'+readStatusHTML(m,c)+(c.showAvatar?'':'<span class="ts">'+fmtTime(m.ts)+'</span>')+'</div>'+
       '</div></div>';
   }
   /* 有引用时反应排在引用块上方（正常流），气泡内不再重复渲染；无引用时仍由 bubbleWrapHTML 紧贴气泡上方 */
@@ -3295,14 +3742,20 @@ function messageHTML(m){
   const quoteBody=quoteSrc&&quoteSrc.image?quoteThumbHTML(quoteSrc):'<span class="quote-text">'+esc(m.quote)+'</span>';
   const rowAliases='msg-row message-container '+(mine?'sent outgoing':'received incoming');
   const bodyAliases='message-wrapper '+(mine?'sent outgoing':'received incoming');
+  /* v178：头像与时间戳合成一个纵向列，时间戳居中落在头像正下方；
+     关闭头像时没有头像可依附，时间戳回退到气泡下方的 meta 中原位。 */
+  const avatarCell=c.showAvatar
+    ?'<div class="avatar-col">'+avatarHTML(avatar,name,color,32,mine?'':'data-act="poke-avatar"')+'<span class="ts">'+fmtTime(m.ts)+'</span></div>'
+    :'';
+  const metaTS=c.showAvatar?'':'<span class="ts">'+fmtTime(m.ts)+'</span>';
   return '<div class="msg '+rowAliases+' '+(mine?'mine':'theirs')+(peek?' peek':'')+(ui.locatedId===m.id?' located':'')+(c.showTimestamp?' show-ts':'')+'" data-msg="'+esc(m.id)+'">'+
-    (c.showAvatar?avatarHTML(avatar,name,color,32,mine?'':'data-act="poke-avatar"'):'')+
+    avatarCell+
     '<div class="msg-body '+bodyAliases+'">'+
       (c.showName?'<div class="msg-name nickname">'+esc(name)+'</div>':'')+
       quoteReactions+
       (m.quote?'<div class="quote" data-act="quote-locate" role="button" tabindex="0" title="点击定位原文">'+ic('quote',12)+quoteBody+'<span class="quote-jump">'+ic('at',12)+'</span></div>':'')+
       bubbleWrapHTML(m.image?'<div class="'+(m.type==='photo'?'photo-bubble':'sticker-bubble')+' msg-bubble"><img src="'+esc(m.image)+'" alt="'+(m.type==='photo'?'图片':'表情包')+'"></div>':m.audio?voiceBubbleHTML(m):'<div class="bubble msg-bubble">'+esc(m.text).replace(/\n/g,'<br>')+'</div>',m,!!quoteReactions)+
-      '<div class="meta timestamp message-time">'+readStatusHTML(m,c)+'<span class="ts">'+fmtTime(m.ts)+'</span></div>'+
+      '<div class="meta timestamp message-time">'+readStatusHTML(m,c)+metaTS+'</div>'+
     '</div></div>';
 }
 /* 输入栏与消息流分开渲染：输入框在输入期间必须保持同一个 DOM 节点，
@@ -3358,7 +3811,8 @@ function renderChat(keepScroll){
   /* 有写盘待回复时，回到该会话就恢复“正在输入”，直到回复真正落地再隐藏 */
   if(conv&&((state.pendingReplies&&state.pendingReplies[conv.id]||[]).length)){ui.typing=true;ui.typingConv=conv.id;}
   const title=conv?(conv.type==='group'?(conv.name||'群聊')+' · '+((conv.members||[]).length||0):(conv.name||'对话')):'对话';
-  const list=chatListHTML(convMessages(conv));
+  /* v194：只渲染当前会话最近 N 条；有更早消息时在顶部放一个"加载更早"入口 */
+  const list=(hasEarlierMessages(conv)?'<button class="chat-load-earlier" data-act="chat-load-earlier">'+ic('at',13)+'<span>查看更早的消息</span></button>':'')+chatListHTML(visibleChatMessages(conv));
   let typingAvatar=null,typingName='对方',typingColor='#8c8c8c';
   if(conv){
     if(conv.type==='group'){
@@ -3409,7 +3863,7 @@ function renderChat(keepScroll){
     if(oldDraft.value!==(ui.draft||''))oldDraft.value=ui.draft||'';
     /* 每次重渲染都按当前内容重算高度：发送后草稿清空时必须缩回单行，避免输入框残留多行高度变得很宽/很高 */
     if(!ui.draftComposing)autoGrow(oldDraft);
-    if(wasFocused){oldDraft.focus();try{oldDraft.setSelectionRange(ss,se);}catch(e){}}
+    if(wasFocused){safeFocus(oldDraft);try{oldDraft.setSelectionRange(ss,se);}catch(e){}}
   }else{
     host.innerHTML=topHTML+stream+composerFooterHTML()+plusPanelHTML();
     const d=$('#draft');if(d){d.value=ui.draft||'';autoGrow(d);}
@@ -3504,6 +3958,9 @@ function renderCards(){
 function renderOwnCards(){
   const c=ownConv();
   if(!c){ui.ownConvId=null;go('chat');return;}
+  /* v207：默认分组被删掉后，旧筛选值不再指向不存在的分组，统一回到「全部」 */
+  if(ui.ownGroup===OWN_DEFAULT_GROUP&&ownDefaultWasRemoved(c.id))ui.ownGroup='全部';
+  if(ui.ownGroup!=='全部'&&!ownGroupsOf(c.id).some(g=>g.name===ui.ownGroup))ui.ownGroup='全部';
   const name=c.name||'对方';
   $('#screen-owncards').innerHTML=
     topbar('专属字卡 · '+name,
@@ -3656,11 +4113,13 @@ function openDiaryModal(key){
   '</div>');
 }
 function groupManagerHTML(){
+  const selected=groupSelection('public');
   const rows=state.groups.map(g=>{
     const n=state.cards.filter(c=>c.group===g.name).length;
     /* v109：专属分组名由联系人决定，与固定模块一样不可重命名/删除 */
-    const locked=isSpecialGroup(g.name)||isContactGroup(g.name);
-    return '<div class="group-manage-row">'+
+    const locked=!isPublicGroupDeletable(g.name);
+    return '<div class="group-manage-row'+(selected.has(g.name)?' selected':'')+'">'+
+      '<input class="gm-checkbox" type="checkbox" data-role="group-check" data-name="'+esc(g.name)+'"'+(selected.has(g.name)?' checked':'')+(locked?' disabled':'')+' aria-label="选择分组">'+
       '<span class="gm-name">'+esc(g.name)+(g.blocked?'<span class="gm-tag">已屏蔽</span>':'')+'</span>'+
       '<span class="gm-count">'+n+' 张</span>'+
       (locked?'':'<button class="icon-btn" data-act="group-rename" data-name="'+esc(g.name)+'" aria-label="重命名">'+ic('edit',16)+'</button>')+
@@ -3670,8 +4129,9 @@ function groupManagerHTML(){
   }).join('');
   return '<div class="modal-card"><h3>分组管理</h3>'+
     '<div class="group-manage">'+rows+'</div>'+
+    groupBatchHTML('public')+
     '<div class="field"><label>新建分组</label><div class="gm-new"><input class="text-input" data-role="new-group" placeholder="输入分组名称"><button class="mini-btn primary" data-act="group-add">'+ic('plus',14)+'新建</button></div></div>'+
-    '<div class="join-hint">自己新建的分组和其中的字卡都会保存，刷新后仍在原分组中。</div>'+
+    '<div class="join-hint">勾选分组左侧方框可批量删除，固定模块与专属分组不可选；自己新建的分组和其中的字卡都会保存，刷新后仍在原分组中。</div>'+
     '<div class="modal-actions"><button class="btn primary" data-act="modal-close">完成</button></div></div>';
 }
 function toggleRow(label,path){
@@ -3727,12 +4187,13 @@ function renderBubblePreview(){
     const sent=mine?'message-sent sent mine user':'message-received received char';
     const wrapSide=mine?'msg-out outgoing sent':'msg-in incoming received';
     return '<div class="msg msg-row message-container '+(mine?'sent outgoing mine':'received incoming theirs')+'">'+
-      '<span class="avatar mono message-avatar">'+esc(who)+'</span>'+
+      '<div class="avatar-col"><span class="avatar mono message-avatar">'+esc(who)+'</span>'+
+        '<span class="ts">'+esc(time)+'</span></div>'+
       '<div class="msg-body message-wrapper '+wrapSide+'">'+
         '<div class="bubble-wrap '+wrapSide+' message-wrapper">'+
           '<div class="bubble msg-bubble message bubble-msg message-image-bubble-none '+sent+'">'+esc(text)+'</div>'+
         '</div>'+
-        '<div class="meta timestamp message-time"><span class="ts">'+esc(time)+'</span></div>'+
+        '<div class="meta timestamp message-time"></div>'+
       '</div>'+
     '</div>';
   };
@@ -3753,6 +4214,9 @@ function renderSettings(){
   /* v108：安卓独立应用内不提供「跟随系统」，主题只能用浅色/深色手动切换 */
   const themeOpts=[['auto','跟随系统'],['light','浅色'],['dark','深色']].filter(v=>!(androidStandalone()&&v[0]==='auto'));
   const seg=themeOpts.map(v=>'<button class="seg-item '+(c.theme===v[0]?'active':'')+'" data-act="theme-set" data-val="'+v[0]+'">'+v[1]+'</button>').join('');
+  /* v173：默认 + 参考图 8 种莫兰迪配色，色条直接显示四阶色值 */
+  const palOpts=[{id:DEFAULT_PALETTE,name:'默认',colors:['#8c8c8c','#d6d6d1','#e9e9e6','#ffffff']}].concat(PALETTES);
+  const paletteHTML=palOpts.map(p=>'<button class="palette-item '+((c.palette||DEFAULT_PALETTE)===p.id?'active':'')+'" data-act="palette-set" data-val="'+p.id+'"><span class="palette-strip">'+p.colors.map(v=>'<i style="background:'+v+'"></i>').join('')+'</span><span class="palette-name">'+p.name.replace('莫兰迪','')+'</span></button>').join('');
   $('#screen-settings').innerHTML=topbar('设置')+'<div class="scroll-area">'+
     '<div class="section"><h2 class="section-title">回 复</h2><div class="panel">'+
       delayRangeRow('回复等待最短时间','config.delayMin','config.delayMinUnit')+
@@ -3768,7 +4232,7 @@ function renderSettings(){
       '<div class="join-hint">回复判定：孤立消息（8 秒内仅此一条）100% 回复；8 秒内连续发送多条时，每条按 15% 概率判定，如果都未命中则至少判定一条回复，判定后在最短—最长等待时间内落地</div>'+
       toggleRow('拼字发送','config.spellEnabled')+
       toggleRow('灵感拾取','config.inspirationEnabled')+
-      '<div class="join-hint">关闭灵感拾取后，系统不再拾取你发送的话，公共灵感与每位联系人的专属灵感都不再参与回复/信件抽取；这两项原本的抽取权重会平均分配给其余来源。已拾取的条目仍保留，可继续查看或删除，重新开启后恢复生效。</div>'+
+      '<div class="join-hint">关闭灵感拾取后，系统不再拾取你发送的话，公共灵感与每位联系人的专属灵感都不再参与回复/信件/系统日记抽取；这两项原本的抽取权重会平均分配给其余来源。已拾取的条目仍保留，可继续查看或删除，重新开启后恢复生效。</div>'+
       '<div class="join-hint">聊天来源概率：单联系人——拼字开为公共字卡 30%/公共灵感 20%/拼字 20%/完全随机 30%，拼字关为公共字卡 30%/公共灵感 30%/完全随机 40%；多联系人有专属字卡——拼字开为公共 15%/专属字卡 30%/专属灵感 15%/拼字 10%/完全随机 30%，拼字关为公共 20%/专属字卡 30%/专属灵感 20%/完全随机 30%；多联系人无专属字卡——拼字开为公共 30%/专属灵感 20%/拼字 20%/完全随机 30%，拼字关为公共 45%/专属灵感 35%/完全随机 20%。多联系人时公共灵感不抽取。某来源为空时其权重按比例分摊给其余来源</div>'+
       spellCountRow()+
     '</div></div>'+
@@ -3792,6 +4256,10 @@ function renderSettings(){
     '<div class="section"><h2 class="section-title">外 观</h2>'+
       '<div class="panel"><div class="field"><div class="seg">'+seg+'</div></div>'+
         (androidStandalone()?'<div class="join-hint">安卓应用内固定手动切换，不跟随系统深浅；iOS 与网页版不受影响</div>':'')+
+      '</div>'+
+      '<div class="panel" style="margin-top:10px">'+
+        '<div class="field"><label>整体配色（莫兰迪）</label><div class="palette-grid">'+paletteHTML+'</div></div>'+
+        '<div class="join-hint">所选颜色会同时作用于顶栏、底栏、页面背景与消息气泡；深色模式保持原样不受影响。「默认」恢复原始黑白配色。</div>'+
       '</div>'+
       '<div class="panel" style="margin-top:10px">'+
         toggleRow('显示名称','config.showName')+toggleRow('显示头像','config.showAvatar')+toggleRow('始终显示时间戳','config.showTimestamp')+toggleRow('显示已读','config.showRead')+
@@ -3885,10 +4353,15 @@ function segmentWords(text){
   });
   return tokens;
 }
-/* 从全部会话消息里按自然月统计双方各自的高频词（Top10）。
+/* v208：剔除文本中的 emoji 字符（含变体选择符、零宽连接、肤色、旗帜、keycap），
+   使表情符号不参与词汇频率统计；普通中英文文字不受影响。 */
+const EMOJI_RE=/[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}\u{1F1E6}-\u{1F1FF}\u20E3]/gu;
+function stripEmoji(text){return String(text||'').replace(EMOJI_RE,'');}
+/* 从会话消息里按自然月统计双方各自的高频词（Top10）。
    role='user' 归为「我方」，role='other' 归为「对方」；只统计纯文字消息，
-   排除 call-end/quiz/poke/ignored 等系统提示类，以及图片/语音消息。 */
-function wordStatsByMonth(){
+   排除 call-end/quiz/poke/ignored 等系统提示类，以及表情包/图片/语音消息。
+   v208：convId 非空时只统计该联系人；空串表示全部联系人。 */
+function wordStatsByMonth(convId){
   const months={};
   const bump=(role,word,ym)=>{
     const side=role==='user'?'me':'other';
@@ -3897,13 +4370,16 @@ function wordStatsByMonth(){
     if(side==='me')m.meTotal++;else m.otherTotal++;
   };
   (state.conversations||[]).forEach(conv=>{
+    if(convId&&conv.id!==convId)return;   /* v208：按所选联系人过滤，空串统计全部 */
     convMessages(conv).forEach(msg=>{
       if(msg.type&&msg.type!=='quiz')return;   /* 系统提示/拍一拍/图片/语音不计；问卷文案计入 */
-      if(!msg.text||!String(msg.text).trim())return;
+      if(msg.image||msg.audio)return;           /* v208：表情包与图片/语音消息不计入统计 */
+      const text=stripEmoji(msg.text);          /* v208：剔除 emoji 后再分词 */
+      if(!text.trim())return;
       const d=new Date(Number(msg.ts)||0);
       if(isNaN(d.getTime()))return;
       const ym=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
-      const words=segmentWords(String(msg.text));
+      const words=segmentWords(text);
       if(!words.length)return;
       words.forEach(w=>bump(msg.role,w,ym));
     });
@@ -3950,12 +4426,26 @@ function showCallLogModal(){
     '<div class="stat-list">'+body+'</div>'+
     '<div class="modal-actions"><button class="btn primary" data-act="modal-close">关闭</button></div></div>');
 }
-/* 词汇频率统计弹窗：自然月切换，分别展示我方/对方各自 Top10。 */
+/* 词汇频率统计弹窗：联系人切换 + 自然月切换，分别展示我方/对方各自 Top10。 */
+function wordStatConvOptions(){
+  const cur=ui.wordStatConv||'';
+  const opts=['<option value=""'+(cur?'':' selected')+'>全部联系人</option>'];
+  (state.conversations||[]).forEach(c=>{
+    opts.push('<option value="'+esc(c.id)+'"'+(cur===c.id?' selected':'')+'>'+esc(c.name||'对方')+'</option>');
+  });
+  return opts.join('');
+}
 function showWordStatModal(){
-  const stats=wordStatsByMonth();
+  /* v208：所选联系人若已删除，回退到全部 */
+  if(ui.wordStatConv&&!(state.conversations||[]).some(c=>c.id===ui.wordStatConv))ui.wordStatConv='';
+  const pick='<div class="stat-contact-pick"><label for="wordstat-conv">统计对象</label>'+
+    '<select id="wordstat-conv" class="select" data-role="wordstat-conv">'+wordStatConvOptions()+'</select></div>';
+  const stats=wordStatsByMonth(ui.wordStatConv||'');
   const months=Object.keys(stats).sort().reverse();
   if(!months.length){
-    showModal('<div class="modal-card stat-modal"><h3>词汇频率统计</h3><div class="stat-empty">暂无文字消息，统计将在有聊天内容后生成</div><div class="modal-actions"><button class="btn primary" data-act="modal-close">关闭</button></div></div>');
+    showModal('<div class="modal-card stat-modal"><h3>词汇频率统计</h3>'+pick+
+      '<div class="stat-empty">该联系人暂无文字消息，统计将在有聊天内容后生成</div>'+
+      '<div class="modal-actions"><button class="btn primary" data-act="modal-close">关闭</button></div></div>');
     return;
   }
   if(months.indexOf(ui.wordStatMonth)<0)ui.wordStatMonth=months[0];
@@ -3972,7 +4462,7 @@ function showWordStatModal(){
     return '<div class="stat-side"><h4>'+title+' <small>'+total+' 词</small></h4>'+(bars||'<div class="stat-empty">本月无文字消息</div>')+'</div>';
   };
   showModal('<div class="modal-card stat-modal stat-word-modal"><h3>词汇频率统计</h3>'+
-    nav+'<div class="stat-hint">按自然月统计双方文字消息中出现频率最高的前 10 个词汇</div>'+
+    pick+nav+'<div class="stat-hint">按自然月统计所选联系人双方文字消息中出现频率最高的前 10 个词汇，表情包与 emoji 不计入</div>'+
     '<div class="stat-sides">'+side('我方',data.meTotal,data.me)+side('对方',data.otherTotal,data.other)+'</div>'+
     '<div class="modal-actions"><button class="btn primary" data-act="modal-close">关闭</button></div></div>');
 }
@@ -4079,7 +4569,8 @@ function letterReplyTexts(convId){
   };
   const takeSpell=()=>(state.spellWords&&state.spellWords.length?state.spellWords:DEFAULT_SPELL_WORDS)[Math.floor(Math.random()*((state.spellWords&&state.spellWords.length)?state.spellWords.length:DEFAULT_SPELL_WORDS.length))];
   const pickByWeight=()=>{let r=Math.random()*total;for(const k of keys){r-=avail[k];if(r<0)return k;}return keys[keys.length-1];};
-  if(!keys.length)return ['…'];
+  /*  pools 全空时仍保持 10–20 条，避免来信/回信少于约定条数 */
+  if(!keys.length)return Array.from({length:n},()=>'…');
   const out=[];
   for(let i=0;i<n;i++){
     const src=pickByWeight();
@@ -4100,6 +4591,79 @@ function letterReplyTexts(convId){
   }
   return out;
 }
+/* v183 系统主动寄信：每个联系人独立 3 天周期，周期内随机一个时刻寄一封纯文字信。
+   内容与「回用户信」完全共用 letterReplyTexts，抽取条数/来源权重一致；未查看期间不叠加新信，
+   用户查看任意一封来信后隔 3 天开启下一轮周期。 */
+function proactiveDelayMs(){return Math.floor(Math.random()*(LETTER_PROACTIVE_CYCLE_MS+1));}
+function letterProactiveState(cid){
+  if(!state.letterProactive)state.letterProactive={};
+  let p=state.letterProactive[cid];
+  if(!p||typeof p!=='object'){
+    const now=Date.now();
+    p={cycleStartAt:now,nextAt:now+proactiveDelayMs(),lastLetterId:null,seenAt:0,pending:false};
+    state.letterProactive[cid]=p;
+    saveState();
+  }
+  return p;
+}
+function clearProactiveTimer(cid){
+  const key='pro:'+cid;
+  clearTimeout(ui.letterTimers[key]);delete ui.letterTimers[key];
+}
+function scheduleProactiveLetter(cid,at){
+  clearProactiveTimer(cid);
+  const wait=Math.max(0,Number(at)-Date.now());
+  ui.letterTimers['pro:'+cid]=setTimeout(()=>{
+    delete ui.letterTimers['pro:'+cid];
+    sendProactiveLetter(cid);
+  },wait);
+}
+function sendProactiveLetter(cid){
+  if(!convById(cid))return null;
+  const p=letterProactiveState(cid);
+  const unread=(state.letters||[]).some(l=>l.role==='system'&&l.kind==='proactive'&&l.toConvId===cid&&!l.read&&!l.archived);
+  if(unread){p.nextAt=0;p.pending=true;return null;}
+  const texts=letterReplyTexts(cid);
+  const now=Date.now();
+  const letter={id:uid(),role:'system',kind:'proactive',threadId:null,toId:null,toConvId:cid,text:texts.join('\n'),count:texts.length,ts:now,read:false,archived:false};
+  letter.threadId=letter.id;
+  state.letters.push(letter);
+  p.lastLetterId=letter.id;p.nextAt=0;p.pending=true;
+  recountLetterUnread();saveState();
+  if(ui.screen==='letters'&&!ui.letterComposeOpen)renderLetters();else updateLetterBadge();
+  notify('你有一封新的来信',null,null);
+  return letter;
+}
+function startNextProactiveCycle(cid,viewedAt){
+  if(!convById(cid))return;
+  const p=letterProactiveState(cid);
+  const at=Number(viewedAt)||Date.now();
+  p.seenAt=at;
+  p.cycleStartAt=at+LETTER_PROACTIVE_CYCLE_MS;
+  p.nextAt=p.cycleStartAt+proactiveDelayMs();
+  p.pending=false;
+  clearProactiveTimer(cid);
+  scheduleProactiveLetter(cid,p.nextAt);
+  saveState();
+}
+function reconcileProactiveLetters(){
+  const now=Date.now();
+  diaryConvIds().forEach(cid=>{
+    const p=letterProactiveState(cid);
+    const unread=(state.letters||[]).some(l=>l.role==='system'&&l.kind==='proactive'&&l.toConvId===cid&&!l.read&&!l.archived);
+    if(unread){p.nextAt=0;p.pending=true;clearProactiveTimer(cid);return;}
+    if(!p.cycleStartAt)p.cycleStartAt=now;
+    if(!p.nextAt&&!p.pending)p.nextAt=now+proactiveDelayMs();
+    if(p.pending&&!p.nextAt){
+      /* 已寄出但那封主动来信已读/已存档（如用户直接存档）：不再等待查看，立即开启下一周期，
+         避免存档后该联系人再也不来信。真正的未读来信已在上面 unread 分支返回。 */
+      startNextProactiveCycle(cid,Date.now());
+      return;
+    }
+    if(now>=p.nextAt)sendProactiveLetter(cid);
+    else if(!ui.letterTimers['pro:'+cid])scheduleProactiveLetter(cid,p.nextAt);
+  });
+}
 function scheduleLetterReply(l){
   if(!l||l.role!=='user'||l.replied||l.archived)return;
   if(!l.replyAt)l.replyAt=Date.now()+letterReplyDelayMs();
@@ -4113,12 +4677,12 @@ function answerLetter(letterId){
   if(!letter||letter.replied||letter.archived)return;
   const texts=letterReplyTexts(letter.toConvId);
   letter.replied=true;letter.replyAt=0;
-  const reply={id:uid(),role:'system',text:texts.join('\n'),count:texts.length,toId:letter.id,toConvId:letter.toConvId||null,ts:Date.now(),read:false};
+  const reply={id:uid(),role:'system',kind:'reply',threadId:letter.threadId||letter.id,text:texts.join('\n'),count:texts.length,toId:letter.id,toConvId:letter.toConvId||null,ts:Date.now(),read:false,archived:false};
   state.letters.push(reply);
   if(ui.screen==='letters'&&ui.letterView==='thread'&&ui.letterActiveId===letter.id)reply.read=true;
   recountLetterUnread();saveState();
   /* 写信表单正在编辑时不整页重建，避免回信到达打断输入；未读角标已由 recountLetterUnread 更新 */
-  if(ui.screen==='letters'&&ui.letterView!=='compose')renderLetters();
+  if(ui.screen==='letters'&&!ui.letterComposeOpen)renderLetters();else updateLetterBadge();
   notify('你有一封新的回信',null,null);
 }
 function reconcileLetters(){
@@ -4127,12 +4691,17 @@ function reconcileLetters(){
     if(l.replyAt&&Date.now()>=l.replyAt)answerLetter(l.id);
     else if(!ui.letterTimers[l.id])scheduleLetterReply(l);
   });
+  reconcileProactiveLetters();
 }
 function clearLetterTimers(){Object.keys(ui.letterTimers||{}).forEach(k=>clearTimeout(ui.letterTimers[k]));ui.letterTimers={};}
 function markLetterRead(id){
   const l=(state.letters||[]).find(x=>x.id===id&&x.role==='system');
   if(!l||l.read)return;
-  l.read=true;recountLetterUnread();saveState();
+  l.read=true;
+  /* v189：只有「系统主动来信」才刷新主动寄信周期；用户寄信后收到的普通系统回信
+     与主动寄信完全分开，读回信不触碰周期，避免把 1 小时后该来的来信推迟到 3 天后。 */
+  if(l.kind==='proactive'&&l.toConvId)startNextProactiveCycle(l.toConvId,Date.now());
+  recountLetterUnread();saveState();
 }
 function letterPlain(letter){
   if(!letter)return '';
@@ -4210,7 +4779,7 @@ function letterDraftRecipient(){
   return convById(ui.letterTo)?ui.letterTo:(diaryConvIds()[0]||null);
 }
 function saveLetterDraft(){
-  if(ui.screen!=='letters'||ui.letterView!=='compose'||!ui.letterDraft){return;}
+  if(ui.screen!=='letters'||!ui.letterComposeOpen||!ui.letterDraft){return;}
   const cid=letterDraftRecipient();if(!cid)return;
   captureLetterDraft();
   if(!state.letterDrafts)state.letterDrafts={};
@@ -4234,7 +4803,7 @@ function loadLetterDraft(cid){
    blockFn 用于 hashchange 场景先把地址栏停在写信页，避免界面先被切走。
    返回 true 表示已拦截（调用方不要再执行自己的离开逻辑）。 */
 function guardComposeExit(onExit,blockFn){
-  if(ui.screen!=='letters'||ui.letterView!=='compose'){if(onExit)onExit();return false;}
+  if(ui.screen!=='letters'||!ui.letterComposeOpen){if(onExit)onExit();return false;}
   captureLetterDraft();
   if(!letterDraftHasContent()){
     discardLetterDraft();ui.letterDraft=null;
@@ -4255,7 +4824,7 @@ function finishLetterDraftExit(keep){
   const fn=ui.letterDraftExit;ui.letterDraftExit=null;
   closeModal();
   if(!keep&&keep!==true)discardLetterDraft(); /* 不保存：清掉刚写入的暂存 */
-  ui.letterDraft=null;
+  ui.letterDraft=null;ui.letterComposeOpen=false;ui.letterReplyTo=null;
   if(fn)fn();
 }
 function letterAddImage(idx){
@@ -4278,14 +4847,19 @@ function saveLetter(){
   const text=blocks.filter(b=>b.t==='text').map(b=>String(b.v).trim()).filter(Boolean).join('\n');
   /* v109：信件归属收件联系人，默认第一个 */
   const toConvId=convById(ui.letterTo)?ui.letterTo:(diaryConvIds()[0]||null);
-  const letter={id:uid(),role:'user',toConvId:toConvId,blocks:blocks,text:text,ts:Date.now(),replyAt:Date.now()+letterReplyDelayMs(),replied:false,archived:false};
+  /* v183：对收到的信回信时记录来源来信与往来线程 */
+  const target=ui.letterReplyTo?(state.letters||[]).find(x=>x.id===ui.letterReplyTo&&x.role==='system'):null;
+  const letter={id:uid(),role:'user',toConvId:toConvId,blocks:blocks,text:text,ts:Date.now(),replyAt:Date.now()+letterReplyDelayMs(),replied:false,archived:false,replyTo:target?target.id:null,threadId:target?(target.threadId||target.id):null};
   state.letters.push(letter);
   discardLetterDraft(toConvId); /* v160：寄出后清空该联系人的未发送草稿 */
-  ui.letterDraft=null;ui.letterView='thread';ui.letterActiveId=letter.id;ui.letterQuoteExpanded=false;
+  ui.letterDraft=null;ui.letterComposeOpen=false;ui.letterReplyTo=null;ui.letterQuoteExpanded=false;
+  if(target){ui.letterView='incoming';ui.letterActiveId=target.id;}
+  else{ui.letterView='thread';ui.letterActiveId=letter.id;}
   saveState();reconcileLetters();renderLetters();
   toast('信已寄出，对方会在 12–24 小时内回信');
 }
-function renderLetterCompose(){
+/* v183：左栏写信。信件页常驻两栏，这里的渲染只替换左栏内容，不重建右栏收信区。 */
+function letterComposeInnerHTML(){
   const blocks=ui.letterDraft||[{t:'text',v:''}];
   const body=blocks.map((b,i)=>{
     if(b.t==='text')return '<div class="letter-para"><textarea class="letter-textarea" data-role="letter-text" data-idx="'+i+'" rows="3" placeholder="'+(i===0?'写下你想说的话…':'继续写…')+'">'+esc(b.v||'')+'</textarea>'+
@@ -4296,11 +4870,23 @@ function renderLetterCompose(){
   if(!convById(ui.letterTo))ui.letterTo=convs[0]&&convs[0].id;
   const toChips=convs.map(c=>'<button class="chip '+(ui.letterTo===c.id?'active':'')+'" data-act="letter-to" data-id="'+esc(c.id)+'">'+esc(c.name||'对方')+'</button>').join('');
   const toName=(convById(ui.letterTo)||{}).name||'对方';
-  $('#screen-letters').innerHTML=topbar('写信','<button class="icon-btn" data-act="letter-save" aria-label="寄出">'+ic('send',21)+'</button>')+
-    '<div class="scroll-area letter-scroll"><div class="letter-compose-head"><div class="letter-compose-title">致 '+esc(toName)+'</div><p class="letter-compose-hint">选择收件人；文字与图片可穿插在任意段落，寄出后对方会在 12–24 小时内随机摘录 10–20 条字卡回信</p></div>'+
-    '<div class="chip-row letter-to-row">'+toChips+'</div>'+
+  const target=ui.letterReplyTo?(state.letters||[]).find(x=>x.id===ui.letterReplyTo&&x.role==='system'):null;
+  const head=target
+    ?'<div class="letter-compose-head"><div class="letter-compose-title">回信 · '+esc(toName)+'</div><p class="letter-compose-hint">正在回复你收到的一封信；寄出后对方仍会在 12–24 小时内随机回信</p></div>'
+    :'<div class="letter-compose-head"><div class="letter-compose-title">致 '+esc(toName)+'</div><p class="letter-compose-hint">选择收件人；文字与图片可穿插在任意段落，寄出后对方会在 12–24 小时内随机摘录 10–20 条字卡回信</p></div>';
+  return head+'<div class="chip-row letter-to-row">'+toChips+'</div>'+
     '<div class="letter-compose">'+body+'</div>'+
-    '<div class="letter-compose-foot"><button class="btn ghost" data-act="letter-cancel">取消</button><button class="btn primary" data-act="letter-save">寄出信件</button></div></div>';
+    '<div class="letter-compose-foot"><button class="btn ghost" data-act="letter-cancel">取消</button><button class="btn primary" data-act="letter-save">寄出信件</button></div>';
+}
+function letterComposeTeaserHTML(){
+  return '<div class="letter-compose-head"><div class="letter-compose-title">写 信</div>'+
+    '<p class="letter-compose-hint">点右上角铅笔写信；对方会在 12–24 小时内随机摘录 10–20 条字卡回信。</p></div>'+
+    letterDraftsHTML();
+}
+function renderLetterCompose(){
+  const pane=$('#screen-letters .letter-compose-scroll');
+  if(!pane){renderLetters();return;}
+  pane.innerHTML=letterComposeInnerHTML();
 }
 /* 写信与回信合为同一往来页：上方是用户寄出的原信，下方是系统回信与引用来信前半部分 */
 function letterBlocksHTML(letter){
@@ -4308,9 +4894,11 @@ function letterBlocksHTML(letter){
     ?'<p class="letter-sent-text">'+esc(b.v||'')+'</p>'
     :'<div class="letter-block-img"><img src="'+esc(b.v)+'" alt="信件图片"></div>').join('');
 }
-function renderLetterThread(letter){
-  const date=new Date(letter.ts);
-  const dateStr=date.getFullYear()+'.'+String(date.getMonth()+1).padStart(2,'0')+'.'+String(date.getDate()).padStart(2,'0')+' '+fmtTime(letter.ts);
+function letterDateStr(ts){
+  const d=new Date(ts);
+  return d.getFullYear()+'.'+String(d.getMonth()+1).padStart(2,'0')+'.'+String(d.getDate()).padStart(2,'0')+' '+fmtTime(ts);
+}
+function letterThreadInnerHTML(letter){
   const reply=(state.letters||[]).find(l=>l.role==='system'&&l.toId===letter.id);
   const status=letter.archived?'已存档':(reply?'已回信':'等待回信');
   let body='<div class="letter-thread-head"><span class="letter-thread-title">我 · 来信</span><span class="letter-thread-status">'+status+'</span></div>'+
@@ -4326,36 +4914,67 @@ function renderLetterThread(letter){
   }
   body+=letter.archived
     ?'<div class="letter-archived">'+ic('archive',15)+'<span>已存档 · 不会再有回信</span></div>'
-    :'<div class="letter-archive-wrap"><button class="btn ghost" data-act="letter-archive">'+ic('archive',16)+'<span>标记为已存档 · 不再往来</span></button></div>';
-  $('#screen-letters').innerHTML=topbar('信件往来')+
-    '<div class="scroll-area letter-scroll"><div class="letter-reply-meta">'+dateStr+' · 我的信</div>'+body+'</div>';
+    :'<div class="letter-archive-wrap">'+
+      (reply?'<button class="btn ghost" data-act="letter-incoming-reply" data-id="'+esc(reply.id)+'">'+ic('edit',15)+'<span>回复这封信</span></button>':'')+
+      '<button class="btn ghost" data-act="letter-archive">'+ic('archive',16)+'<span>标记为已存档</span></button></div>';
+  return '<div class="letter-reply-meta">'+letterDateStr(letter.ts)+' · 我的信</div>'+body;
 }
-function renderLetters(){
-  updateLetterBadge();
-  if(ui.letterView==='compose'){renderLetterCompose();return;}
-  let active=(state.letters||[]).find(l=>l.id===ui.letterActiveId);
-  if(ui.letterView==='reply'||ui.letterView==='sent'){
-    active=active&&active.role==='system'?(state.letters||[]).find(x=>x.id===active.toId):active;
-    ui.letterView='thread';ui.letterActiveId=active&&active.role==='user'?active.id:null;
-  }
-  if(ui.letterView==='thread'&&active&&active.role==='user'){renderLetterThread(active);return;}
-  ui.letterView='list';
+function renderLetterThread(letter){
+  const pane=$('#screen-letters .letter-inbox-scroll');
+  if(!pane){renderLetters();return;}
+  pane.innerHTML=letterThreadInnerHTML(letter);
+}
+/* v183：系统来信往来。点对来信可回信，存档后整条线程不再往来。 */
+function letterIncomingThreadHTML(letter){
+  const root=letter.threadId||letter.id;
+  const conv=convById(letter.toConvId);
+  const name=(conv&&conv.name)||'对方';
+  const statusTag='<span class="letter-item-tag '+(letter.read?'seen':'unseen')+'">'+(letter.read?'已查看':'未查看')+'</span>';
+  let body='<div class="letter-thread-head"><span class="letter-thread-title">'+esc(name)+' · 来信</span><span class="letter-thread-status">'+statusTag+'</span></div>'+
+    '<div class="letter-reply-card"><div class="letter-seal">'+ic('mail',22)+'</div>'+
+    (letter.count?'<div class="letter-reply-count">随机摘录 '+Number(letter.count)+' 条 · 纯文字</div>':'')+
+    '<div class="letter-reply-text">'+esc(letter.text||'')+'</div></div>';
+  const userIds=(state.letters||[]).filter(l=>l.role==='user'&&(l.threadId===root||l.replyTo===letter.id)).map(l=>l.id);
+  const followUps=(state.letters||[]).filter(l=>l.id!==letter.id&&(userIds.indexOf(l.id)>=0||(l.role==='system'&&l.toId&&userIds.indexOf(l.toId)>=0)))
+    .sort((a,b)=>a.ts-b.ts);
+  followUps.forEach(l=>{
+    if(l.role==='user'){
+      body+='<div class="letter-thread-sep">· · · 我 · 回 信 · · ·</div><div class="letter-reply-card">'+letterBlocksHTML(l)+'</div>';
+    }else{
+      body+='<div class="letter-thread-sep">· · · 对 方 · 回 信 · · ·</div>'+
+        '<div class="letter-reply-card"><div class="letter-seal">'+ic('mail',22)+'</div>'+
+        (l.count?'<div class="letter-reply-count">随机摘录 '+Number(l.count)+' 条 · 纯文字</div>':'')+
+        '<div class="letter-reply-text">'+esc(l.text||'')+'</div></div>';
+    }
+  });
+  body+=letter.archived
+    ?'<div class="letter-archived">'+ic('archive',15)+'<span>已存档 · 这封信不再有往来</span></div>'
+    :'<div class="letter-archive-wrap">'+
+      '<button class="btn ghost" data-act="letter-incoming-reply" data-id="'+esc(letter.id)+'">'+ic('edit',15)+'<span>回信</span></button>'+
+      '<button class="btn ghost" data-act="letter-incoming-archive">'+ic('archive',16)+'<span>标记为已存档</span></button></div>';
+  return '<div class="letter-reply-meta">'+letterDateStr(letter.ts)+' · 收到的信</div>'+body;
+}
+function letterInboxListHTML(){
   const convs=diaryConvIds().map(id=>convById(id)).filter(Boolean);
   const letterItem=l=>{
-    const isSys=l.role==='system',from=isSys?(state.letters||[]).find(x=>x.id===l.toId):null;
+    const isSys=l.role==='system';
+    const from=isSys&&l.toId?(state.letters||[]).find(x=>x.id===l.toId):null;
     const d=new Date(l.ts);
     const unreadReply=!isSys&&(state.letters||[]).some(x=>x.role==='system'&&x.toId===l.id&&!x.read);
-    const dot=(isSys&&!l.read)||unreadReply;
-    const tag=isSys?'<span class="letter-item-tag sys">对方回信</span>':'<span class="letter-item-tag">'+(l.archived?'已存档':(l.replied?'已回信':'等待回信'))+'</span>';
+    const dot=isSys?!l.read:unreadReply;
+    const tag=isSys
+      ?'<span class="letter-item-tag '+(l.read?'seen':'unseen')+'">'+(l.read?'已查看':'未查看')+'</span>'
+      :'<span class="letter-item-tag">'+(l.archived?'已存档':(l.replied?'已回信':'等待回信'))+'</span>';
+    const time='<span class="letter-item-time">'+String(d.getMonth()+1).padStart(2,'0')+'.'+String(d.getDate()).padStart(2,'0')+' '+fmtTime(l.ts)+'</span>';
     return '<button class="letter-item'+(dot?' unread':'')+(l.archived?' archived':'')+'" data-act="letter-open" data-id="'+esc(l.id)+'">'+
-      '<span class="letter-item-head"><span>'+(isSys?'对方 · 回信':'我 · 来信')+tag+'</span><span class="letter-item-time">'+String(d.getMonth()+1).padStart(2,'0')+'.'+String(d.getDate()).padStart(2,'0')+' '+fmtTime(l.ts)+'</span></span>'+
+      '<span class="letter-item-head"><span>'+(isSys?((l.kind==='proactive'?'对方 · 来信':'对方 · 回信')):'我 · 来信')+(isSys?'':tag)+'</span>'+(isSys?tag:time)+'</span>'+
+      (isSys?time:'')+
       '<span class="letter-item-preview">'+esc(letterPlain(l).slice(0,72))+'</span>'+
       (isSys&&from?'<span class="letter-item-quote">回信针对你 '+esc(letterPlain(from).slice(0,24))+'…</span>':'')+
       ((l.blocks||[]).some(b=>b.t==='image')?'<span class="letter-item-img">'+ic('image',13)+' 含图片</span>':'')+
-      (dot?'<span class="letter-item-dot"></span>':'')+
+      (!isSys&&dot?'<span class="letter-item-dot"></span>':'')+
     '</button>';
   };
-  /* v109：信件列表按联系人分组；每组内来信与回信按时间排序 */
   const byConv={};
   (state.letters||[]).forEach(l=>{const k=l.toConvId||convs[0]&&convs[0].id||'_none';(byConv[k]||(byConv[k]=[])).push(l);});
   const list=convs.map(c=>{
@@ -4363,18 +4982,40 @@ function renderLetters(){
     if(!items.length)return '';
     return '<div class="letter-group"><div class="letter-group-title">'+esc(c.name||'对方')+'</div><div class="letter-list">'+items.map(letterItem).join('')+'</div></div>';
   }).join('');
-  const draftBox=letterDraftsHTML();
-  $('#screen-letters').innerHTML=topbar('信件','<button class="icon-btn" data-act="letter-compose" aria-label="写信">'+ic('edit',21)+'</button>')+
-    '<div class="scroll-area letter-scroll">'+
-      '<div class="letter-intro"><div class="letter-intro-title">书 信</div><p>把想说的话写成信寄给选中的联系人，对方会在 12–24 小时内随机摘录 10–20 条字卡回信。所有来信与回信都会永久保存；不想再往来可在信末标记为已存档。</p></div>'+
-      draftBox+
-      (list||(draftBox?'':'<div class="letter-empty">还没有信件，点右上角写信吧</div>'))+
+  return '<div class="letter-intro"><div class="letter-intro-title">收 信</div><p>系统会在 3 天周期内随机寄信；来信右上角标注查看状态。看完后隔 3 天开启新一轮寄信周期，来信可回复或存档。</p></div>'+
+    list;
+}
+/* v183：信件页固定左右两栏——左写信、右收信；两栏各自独立滚动。 */
+function renderLetters(){
+  updateLetterBadge();
+  let active=(state.letters||[]).find(l=>l.id===ui.letterActiveId);
+  if(ui.letterView==='reply'||ui.letterView==='sent'||ui.letterView==='compose'){
+    active=active&&active.role==='system'?(state.letters||[]).find(x=>x.id===active.toId):active;
+    ui.letterView=active&&active.role==='user'?'thread':'list';
+    if(ui.letterView==='list')ui.letterActiveId=null;
+  }
+  if(ui.letterView==='incoming'){
+    if(!active||active.role!=='system'||active.kind!=='proactive'){
+      ui.letterView='list';ui.letterActiveId=null;
+    }
+  }else if(ui.letterView==='thread'){
+    if(!active||active.role!=='user'){ui.letterView='list';ui.letterActiveId=null;}
+  }else ui.letterView='list';
+  const inboxHTML=ui.letterView==='incoming'&&active?letterIncomingThreadHTML(active)
+    :(ui.letterView==='thread'&&active?letterThreadInnerHTML(active):letterInboxListHTML());
+  const composeHTML=ui.letterComposeOpen?letterComposeInnerHTML():letterComposeTeaserHTML();
+  const unread=(state.letters||[]).filter(l=>l.role==='system'&&!l.read).length;
+  $('#screen-letters').innerHTML=topbar('书 信','<button class="icon-btn" data-act="letter-compose" aria-label="写信">'+ic('edit',21)+'</button>')+
+    '<div class="letter-split">'+
+      '<section class="letter-pane letter-pane-compose"><div class="letter-pane-head">写 信</div><div class="letter-pane-scroll letter-compose-scroll">'+composeHTML+'</div></section>'+
+      '<section class="letter-pane letter-pane-inbox"><div class="letter-pane-head">收 信'+(unread?'<span class="letter-pane-badge">'+unread+'</span>':'')+'</div><div class="letter-pane-scroll letter-inbox-scroll">'+inboxHTML+'</div></section>'+
     '</div>';
 }
 function renderScreen(name){
   updateLetterBadge();updateConvTabBadge();
   /* 离开专属字卡库时清掉归属与筛选，避免污染公用字卡库 */
-  if(name!=='owncards'&&ui.screen==='owncards'){ui.ownConvId=null;ui.query='';ui.selected.clear();ui.ownFilter=TEXT_MODULE;ui.ownGroup='默认';}
+  if(name!=='owncards'&&ui.screen==='owncards'){ui.ownConvId=null;ui.query='';ui.selected.clear();ui.ownGroupSelected.clear();ui.ownFilter=TEXT_MODULE;ui.ownGroup='默认';}
+  if(name!=='cards'&&ui.screen==='cards')ui.groupSelected.clear();
   if(name!=='chat'&&ui.recording){
     const r=ui.recording;r.send=false;stopVoiceRecording();
     ui.recording=null;renderChat(true);
@@ -4408,12 +5049,13 @@ function flushDeferredRerender(){
 function doRenderCurrent(){
   /* 重渲染会整体替换滚动容器：会话/设置为 .scroll-area，字卡/灵感为 .card-list，日历为 .cal-scroll。
      先记录实际容器的滚动位置，重建后恢复，避免编辑/删除后弹回顶部。 */
-  const sel='#screen-'+ui.screen+' .scroll-area, #screen-'+ui.screen+' .card-list, #screen-'+ui.screen+' .cal-scroll';
-  const scroller=$(sel);
-  const pos=scroller?scroller.scrollTop:0;
+  /* v183：书信页左右两栏各自滚动，分别记录/恢复，避免重渲染后其中一栏跳回顶部 */
+  const sels=ui.screen==='letters'
+    ?['#screen-letters .letter-compose-scroll','#screen-letters .letter-inbox-scroll']
+    :['#screen-'+ui.screen+' .scroll-area, #screen-'+ui.screen+' .card-list, #screen-'+ui.screen+' .cal-scroll'];
+  const positions=sels.map(s=>{const el=$(s);return el?el.scrollTop:0;});
   renderScreen(ui.screen);
-  const next=$(sel);
-  if(next)next.scrollTop=pos;
+  sels.forEach((s,i)=>{const el=$(s);if(el)el.scrollTop=positions[i];});
 }
 function go(name){
   if((location.hash.slice(1)||'conversations')===name)renderScreen(name);
@@ -4496,7 +5138,7 @@ function openCardEditor(text,id){
       OWN_CATS.map(g=>'<option '+(g===curCat?'selected':'')+' value="'+esc(g)+'">'+esc(g)+'</option>').join('')+
     '</select><div class="poke-hint">选择图片保存时自动归入「'+esc(STICKER_GROUP)+'」分类</div></div>'+
     '<div class="field" style="margin-top:10px"><label>专属分组</label><select class="select" data-role="card-subgroup">'+
-      ownGroupsOf(own.id).map(g=>'<option '+(g.name===(card?ownCardGroup(card):(ui.ownGroup==='全部'?OWN_DEFAULT_GROUP:ui.ownGroup))?'selected':'')+' value="'+esc(g.name)+'">'+esc(g.name)+'</option>').join('')+
+      ownGroupsOf(own.id).map(g=>'<option '+(g.name===(card?ownCardGroup(card):(ui.ownGroup==='全部'?ownFallbackGroup(own.id):ui.ownGroup))?'selected':'')+' value="'+esc(g.name)+'">'+esc(g.name)+'</option>').join('')+
     '</select></div>':
     '<div class="field" style="margin-top:10px"><label>分组（表情包请用下方「选择图片」添加，会自动归入表情包分组）</label><select class="select" data-role="card-group">'+
       state.groups.filter(g=>g.name!==STICKER_GROUP&&!isContactGroup(g.name)).map(g=>'<option '+(g.name===cur?'selected':'')+' value="'+esc(g.name)+'">'+esc(g.name)+'</option>').join('')+
@@ -4521,7 +5163,7 @@ function openMoveModal(ids){
 function parseImportJSON(data){
   if(!data||typeof data!=='object')return null;
   if(data.app==='duihua-cards'&&Array.isArray(data.cards)){
-    return data.cards.map(c=>typeof c==='string'?{text:c,group:'默认'}:{text:c.text,group:c.group||'默认',image:c.image||null});
+    return data.cards.map(c=>typeof c==='string'?{text:c,group:'默认',groupExplicit:false}:{text:c.text,group:c.group||'默认',image:c.image||null,groupExplicit:!!c.group});
   }
   const out=[];
   /* 只接受字卡、拍一拍文案与 emoji；状态/签名/自我介绍等一律不导入 */
@@ -4539,14 +5181,14 @@ function parseImportJSON(data){
         const s=String(v==null?'':v).trim();
         if(!s)return;
         const image=/^data:image\//i.test(s)?s:null;
-        out.push(image?{text:'',group:name,image:image}:{text:s,group:name});
+        out.push(image?{text:'',group:name,image:image,groupExplicit:true}:{text:s,group:name,groupExplicit:true});
       });
     });
     return out;
   }
   const push=(arr,group)=>{
     if(!Array.isArray(arr))return;
-    arr.forEach(t=>{const s=String(t==null?'':t).trim();if(s)out.push({text:s,group:group});});
+    arr.forEach(t=>{const s=String(t==null?'':t).trim();if(s)out.push({text:s,group:group,groupExplicit:true});});
   };
   /* 分组版 JSON：customReplies 是所有字卡的平铺列表，真实分组只在 customReplyGroups 里。
      先按组名建立「字卡文字 → 分组」索引，让平铺列表里的每张卡落到文件自带的分组；
@@ -4574,7 +5216,7 @@ function parseImportJSON(data){
   if(Array.isArray(data.customReplies)){
     data.customReplies.forEach(t=>{
       const s=textOf(t);
-      if(s){out.push({text:s,group:groupByText.get(s)||'默认'});collected.add(s);}
+      if(s){out.push({text:s,group:groupByText.get(s)||'默认',groupExplicit:groupByText.has(s)});collected.add(s);}
     });
   }
   /* 只补充平铺列表未收录、且确实属于文件分组的卡；不再把分组内容重复识别成默认分组 */
@@ -4585,25 +5227,44 @@ function parseImportJSON(data){
       if(ignored.has(name))return;
       groupItems(g).forEach(t=>{
         const s=textOf(t);
-        if(s&&!collected.has(s)){out.push({text:s,group:name});collected.add(s);}
+        if(s&&!collected.has(s)){out.push({text:s,group:name,groupExplicit:true});collected.add(s);}
       });
     });
   }
   push(data.customPokes,POKE_GROUP);
   push(data.customEmojis,EMOJI_GROUP);
   if(!out.length&&Array.isArray(data.cards)){
-    data.cards.forEach(c=>out.push(typeof c==='string'?{text:c,group:'默认'}:{text:c.text,group:c.group||'默认',image:c.image||null}));
+    data.cards.forEach(c=>out.push(typeof c==='string'?{text:c,group:'默认',groupExplicit:false}:{text:c.text,group:c.group||'默认',image:c.image||null,groupExplicit:!!c.group}));
   }
-  if(Array.isArray(data))data.forEach(c=>out.push(typeof c==='string'?{text:c,group:'默认'}:{text:c.text,group:c.group||'默认',image:c.image||null}));
+  if(Array.isArray(data))data.forEach(c=>out.push(typeof c==='string'?{text:c,group:'默认',groupExplicit:false}:{text:c.text,group:c.group||'默认',image:c.image||null,groupExplicit:!!c.group}));
   return out.filter(c=>!ignored.has(String(c.group||'').trim()));
 }
-/* v110：在专属字卡库里导入时，忽略文件自带分组，全部落到当前联系人的专属归属
-   v114：图片自动归表情包分类，其余文字归当前选中的分类 */
+/* v110：在专属字卡库里导入时，文件自带分组不再写进公用 state.groups，只落到当前联系人的专属归属。
+   v114：图片自动归表情包分类，其余文字归当前选中的分类。
+   v205：TXT/JSON 的【分组名】改为映射成该联系人的专属子分组并自动建组；
+   无显式分组的卡仍沿用当前选中的子分组，保持旧行为。 */
 function ownScopedCards(list){
   if(!isOwnScreen())return list;
   const c=ownConv();if(!c)return list;
   const g=contactGroupName(c);
-  return list.map(x=>({text:x.text,group:g,image:x.image||null,owner:c.id,cat:x.image?STICKER_GROUP:ui.ownFilter,subgroup:ui.ownGroup==='全部'?OWN_DEFAULT_GROUP:ui.ownGroup}));
+  const groups=ownGroupsOf(c.id);
+  if(!groups.length)groups.push({name:OWN_FALLBACK_GROUP,blocked:false});
+  const fallback=groups[0].name;
+  let current=ui.ownGroup==='全部'?fallback:ui.ownGroup;
+  if(current===OWN_DEFAULT_GROUP&&ownDefaultWasRemoved(c.id))current=fallback;
+  const ensureSubgroup=name=>{
+    const n=String(name||'').trim().slice(0,40);
+    if(!n||n==='全部')return fallback;
+    /* v207：文件里显式写着【默认】也不把用户主动删掉的默认分组带回来 */
+    if(n===OWN_DEFAULT_GROUP&&ownDefaultWasRemoved(c.id))return fallback;
+    if(!groups.some(x=>x.name===n))groups.push({name:n,blocked:false});
+    return n;
+  };
+  return list.map(x=>{
+    const fileGroup=String((x&&x.group)||'').trim();
+    const subgroup=x&&x.groupExplicit===true?ensureSubgroup(fileGroup):current;
+    return {text:x.text,group:g,image:x.image||null,owner:c.id,cat:x.image?STICKER_GROUP:ui.ownFilter,subgroup:subgroup};
+  });
 }
 function doImportCardsTXT(file){
   file.text().then(txt=>{
@@ -4625,6 +5286,35 @@ function doImportCardsJSON(file){
     renderCurrent();toast('JSON 导入 '+r.added+' 张'+(r.dup?' · 去重 '+r.dup+' 张':'')+(newGroups?' · 新增 '+newGroups+' 个分组':''));
   }).catch(()=>toast('读取失败'));
 }
+/* v207：批量删除分组的共用落地逻辑。删分组时连同组内字卡一起删除，
+   固定模块/联系人专属分组不参与；「默认」删除后写入持久化标记，刷新与重启都不再补回。 */
+function deletePublicGroups(names){
+  const list=Array.from(new Set(names.map(n=>String(n||'').trim())))
+    .filter(n=>isPublicGroupDeletable(n)&&state.groups.some(g=>g.name===n));
+  if(!list.length)return 0;
+  state.groups=state.groups.filter(g=>list.indexOf(g.name)<0);
+  state.cards=state.cards.filter(c=>list.indexOf(c.group)<0);
+  if(list.indexOf('默认')>=0)state.defaultGroupRemoved=true;
+  if(list.indexOf(ui.cardGroup)>=0)ui.cardGroup='全部';
+  ui.selected.clear();
+  return list.length;
+}
+function deleteOwnGroups(names){
+  const c=ownConv();if(!c)return 0;
+  const list=Array.from(new Set(names.map(n=>String(n||'').trim())))
+    .filter(n=>ownGroupsOf(c.id).some(g=>g.name===n));
+  if(!list.length)return 0;
+  if(list.indexOf(OWN_DEFAULT_GROUP)>=0){
+    state.ownDefaultRemoved=state.ownDefaultRemoved||{};
+    state.ownDefaultRemoved[c.id]=true;
+  }
+  if(state.ownGroups&&state.ownGroups[c.id])state.ownGroups[c.id]=state.ownGroups[c.id].filter(g=>list.indexOf(g.name)<0);
+  state.cards=state.cards.filter(x=>!(x.owner===c.id&&list.indexOf(ownCardGroup(x))>=0));
+  if(list.indexOf(ui.ownGroup)>=0)ui.ownGroup='全部';
+  if(ui.ownGroup===OWN_DEFAULT_GROUP&&ownDefaultWasRemoved(c.id))ui.ownGroup='全部';
+  ui.selected.clear();
+  return list.length;
+}
 const ACTIONS={
   'install-app':()=>{installApp();},
   'notify-test':()=>{testNotification();},
@@ -4632,16 +5322,16 @@ const ACTIONS={
   'notify-permission-request':()=>{requestNotifyPermissionFlow();},
   'keepalive-test':()=>{runKeepAliveExample();},
   'back':()=>{
-    if(ui.screen==='letters'&&ui.letterView==='compose'){guardComposeExit(()=>{ui.letterView='list';ui.letterActiveId=null;ui.letterQuoteExpanded=false;renderLetters();});return;}
+    if(ui.screen==='letters'&&ui.letterComposeOpen){guardComposeExit(()=>{ui.letterComposeOpen=false;ui.letterDraft=null;ui.letterReplyTo=null;renderLetters();});return;}
     if(ui.screen==='letters'&&ui.letterView!=='list'){ui.letterView='list';ui.letterActiveId=null;ui.letterQuoteExpanded=false;renderLetters();return;}
     if(ui.screen==='owncards'){ui.ownConvId=null;ui.query='';ui.selected.clear();ui.ownFilter=TEXT_MODULE;ui.ownGroup='默认';go('chat');return;}
     go(ui.screen==='chat'?(ui.chatFrom||'conversations'):(ui.screen==='inspiration'?'cards':'conversations'));
   },
   'letter-back':()=>{ui.letterView='list';ui.letterActiveId=null;ui.letterQuoteExpanded=false;renderLetters();},
-  'letter-compose':()=>{ui.letterTo=(diaryConvIds()[0]||null);ui.letterDraft=loadLetterDraft(ui.letterTo);ui.letterView='compose';ui.letterQuoteExpanded=false;renderLetters();},
+  'letter-compose':()=>{ui.letterTo=(diaryConvIds()[0]||null);ui.letterDraft=loadLetterDraft(ui.letterTo);ui.letterComposeOpen=true;ui.letterReplyTo=null;ui.letterQuoteExpanded=false;renderLetters();},
   'letter-draft-open':t=>{
     const cid=t.dataset.id;if(!convById(cid))return;
-    ui.letterTo=cid;ui.letterDraft=loadLetterDraft(cid);ui.letterView='compose';ui.letterQuoteExpanded=false;renderLetters();
+    ui.letterTo=cid;ui.letterDraft=loadLetterDraft(cid);ui.letterComposeOpen=true;ui.letterReplyTo=null;ui.letterQuoteExpanded=false;renderLetters();
   },
   'letter-draft-del':t=>{
     const cid=t.dataset.id;if(!cid||!state.letterDrafts||!state.letterDrafts[cid])return;
@@ -4650,30 +5340,69 @@ const ACTIONS={
     });
   },
   'letter-to':t=>{captureLetterDraft();const prev=letterDraftRecipient();if(prev&&prev!==t.dataset.id){if(letterDraftHasContent()){state.letterDrafts=state.letterDrafts||{};state.letterDrafts[prev]={blocks:clone(ui.letterDraft),ts:Date.now()};saveState();}else if(state.letterDrafts){delete state.letterDrafts[prev];saveState();}}ui.letterTo=t.dataset.id;ui.letterDraft=loadLetterDraft(ui.letterTo);renderLetterCompose();},
-  'letter-cancel':()=>guardComposeExit(()=>{ui.letterView='list';renderLetters();}),
+  'letter-cancel':()=>guardComposeExit(()=>{ui.letterComposeOpen=false;ui.letterDraft=null;ui.letterReplyTo=null;renderLetters();}),
   'letter-save':()=>saveLetter(),
   'letter-img-add':t=>letterAddImage(t.dataset.idx),
   'letter-img-del':t=>{captureLetterDraft();if(ui.letterDraft){ui.letterDraft.splice(Number(t.dataset.idx),1);if(!ui.letterDraft.length)ui.letterDraft=[{t:'text',v:''}];}saveLetterDraft();renderLetterCompose();},
   'letter-open':t=>{
     const id=t.dataset.id,l=(state.letters||[]).find(x=>x.id===id);if(!l)return;
+    ui.letterQuoteExpanded=false;
+    if(l.role==='system'&&!l.toId){
+      /* v183：系统主动来信直接进入来信往来，右上角显示已查看 */
+      ui.letterActiveId=l.id;ui.letterView='incoming';
+      markLetterRead(l.id);recountLetterUnread();saveState();renderLetters();return;
+    }
     const base=l.role==='system'?(state.letters||[]).find(x=>x.id===l.toId):l;
     if(!base||base.role!=='user')return;
-    ui.letterActiveId=base.id;ui.letterView='thread';ui.letterQuoteExpanded=false;
+    ui.letterActiveId=base.id;ui.letterView='thread';
     markLetterRead(id);
     (state.letters||[]).filter(x=>x.role==='system'&&x.toId===base.id&&!x.read).forEach(x=>{x.read=true;});
     recountLetterUnread();saveState();renderLetters();
   },
+  'letter-incoming-reply':t=>{
+    const id=t.dataset.id||ui.letterActiveId;
+    const l=(state.letters||[]).find(x=>x.id===id&&x.role==='system');
+    if(!l||l.archived)return;
+    markLetterRead(l.id);
+    ui.letterReplyTo=l.id;
+    ui.letterTo=convById(l.toConvId)?l.toConvId:(diaryConvIds()[0]||null);
+    ui.letterDraft=loadLetterDraft(ui.letterTo);
+    ui.letterComposeOpen=true;ui.letterQuoteExpanded=false;
+    renderLetters();
+    const ta=$('#screen-letters .letter-compose-scroll textarea');safeFocus(ta);
+  },
+  'letter-incoming-archive':()=>{
+    const l=(state.letters||[]).find(x=>x.id===ui.letterActiveId&&x.role==='system');
+    if(!l||l.archived)return;
+    const root=l.threadId||l.id,cid=l.toConvId;
+    (state.letters||[]).forEach(x=>{
+      if(x.id!==l.id&&x.threadId!==root&&x.replyTo!==l.id)return;
+      x.archived=true;
+      if(x.role==='system')x.read=true;
+      if(x.role==='user'){x.replyAt=0;clearTimeout(ui.letterTimers[x.id]);delete ui.letterTimers[x.id];}
+    });
+    /* v189：存档让这封信的往来终止，但「系统主动寄信」是联系人级周期，不受单封存档影响。
+       未查看就存档时同样立即刷新下一周期，避免周期停在 pending 而永不再来信。 */
+    if(l.kind==='proactive'&&cid&&convById(cid))startNextProactiveCycle(cid,Date.now());
+    ui.letterView='list';ui.letterActiveId=null;
+    recountLetterUnread();saveState();renderLetters();toast('已存档，这封信不再有往来');
+  },
   'letter-quote-toggle':()=>{
-    const sc=$('#screen-letters .scroll-area');const top=sc?sc.scrollTop:0;
+    const sc=$('#screen-letters .letter-inbox-scroll');const top=sc?sc.scrollTop:0;
     ui.letterQuoteExpanded=!ui.letterQuoteExpanded;renderLetters();
-    const sc2=$('#screen-letters .scroll-area');if(sc2)sc2.scrollTop=top;
+    const sc2=$('#screen-letters .letter-inbox-scroll');if(sc2)sc2.scrollTop=top;
   },
   'letter-archive':()=>{
     const l=(state.letters||[]).find(x=>x.id===ui.letterActiveId&&x.role==='user');
     if(!l||l.archived)return;
-    l.archived=true;l.replyAt=0;
-    clearTimeout(ui.letterTimers[l.id]);delete ui.letterTimers[l.id];
-    saveState();renderLetters();toast('已存档，这封信不会再有回信');
+    const root=l.threadId||l.id;
+    (state.letters||[]).forEach(x=>{
+      if(x.id!==l.id&&x.threadId!==root&&x.toId!==l.id)return;
+      x.archived=true;
+      if(x.role==='system')x.read=true;
+      if(x.role==='user'){x.replyAt=0;clearTimeout(ui.letterTimers[x.id]);delete ui.letterTimers[x.id];}
+    });
+    recountLetterUnread();saveState();renderLetters();toast('已存档，这封信不会再有回信');
   },
   'cal-prev-month':()=>{
     let m=ui.calMonth-1,y=ui.calYear;if(m<1){m=12;y--;}
@@ -4766,13 +5495,15 @@ const ACTIONS={
     /* v156：我的昵称/头像写入该联系人自己的会话，不影响其他联系人 */
     conv.selfName=selfName;conv.selfAvatar=d.selfAvatar;
     ui.convId=conv.id;syncConfigToConv(conv);
+    /* v189：每位联系人各自独立计算主动寄信判定；新增联系人立即初始化自己的周期与定时器 */
+    if(!ui.editingContactId)reconcileLetters();
     saveState();closeModal();renderConversations();go('chat');toast(ui.editingContactId?'资料已更新':'已添加联系人');
   },
   'contact-del':t=>{
     const id=t.dataset.id;
     if(!convById(id))return;
     if((state.conversations||[]).filter(c=>c.type!=='group').length<=1){toast('至少保留一个联系人');return;}
-    confirmBox('删除联系人','该联系人的对话记录、专属字卡、专属灵感拾取与相关记录将被删除，确定继续？',()=>{
+    confirmBox('删除联系人','该联系人的对话记录、信件与主动寄信周期、日记、草稿、专属字卡、专属灵感拾取及相关记录将全部清除，确定继续？',()=>{
       if(!purgeConversation(id))return;
       openContactsPanel();renderConversations();toast('已删除联系人');
     });
@@ -4781,7 +5512,7 @@ const ACTIONS={
   'modal-close':()=>closeModal(),
   'stats-calllog':()=>{ui.callLogPage=0;showCallLogModal();},
   'calllog-page':t=>{ui.callLogPage=Math.max(0,Number(t.dataset.val)||0);showCallLogModal();},
-  'stats-wordfreq':()=>{ui.wordStatMonth='';showWordStatModal();},
+  'stats-wordfreq':()=>{ui.wordStatMonth='';ui.wordStatConv='';showWordStatModal();},
   'wordstat-month':t=>{ui.wordStatMonth=t.dataset.val||'';showWordStatModal();},
   'announcement-ack':()=>{gateDone.announcement=true;persistGateDone();announcementShown=true;closeModal();},
   'site-password-submit':t=>submitSitePassword(t&&t.closest?t.closest('.modal-card'):null),
@@ -4955,9 +5686,10 @@ const ACTIONS={
     const m=convMessages(conv).find(x=>x.id===id);if(!m)return;
     ui.quoteTarget={convId:conv.id,text:quoteTextOf(m),id:m.id};
     ui.peek.clear();renderChat(true);
-    const d=$('#draft');if(d)try{d.focus();}catch(e){}
+    const d=$('#draft');safeFocus(d);
   },
   'quote-cancel':()=>{ui.quoteTarget=null;renderChat(true);},
+  'chat-load-earlier':()=>loadEarlierMessages(),
   'quote-locate':t=>{
     const host=t.closest('.msg[data-msg]');if(!host)return;
     const conv=activeConv();if(!conv)return;
@@ -5039,15 +5771,23 @@ const ACTIONS={
     ui.call.miniStyle=ui.call.miniStyle==='vertical'?'wide':'vertical';
     renderCall();
   },
-  'quiz-open':()=>{closePlusMenu();openQuizEditor();},
+  'quiz-open':()=>{closePlusMenu();ui.quizEditingId=null;openQuizEditor();},
   'chat-image':()=>{closePlusMenu();openImageSourceMenu();},
   'chat-image-album':()=>pickChatImage('image/*',false),
   'chat-image-file':()=>pickChatImage('*/*',true),
-  'quiz-cancel':()=>{ui.quizDraft=null;closeModal();},
+  /* v180：关闭/发送都保留草稿，下次打开仍是上一次的问题与选项 */
+  'quiz-cancel':()=>{closeModal();},
   'quiz-type':t=>{if(ui.quizDraft){ui.quizDraft.type=t.dataset.val;renderQuizEditor();}},
   'quiz-opt-add':()=>{if(ui.quizDraft){ui.quizDraft.options.push('');renderQuizEditor();}},
   'quiz-opt-del':t=>{if(ui.quizDraft){ui.quizDraft.options.splice(Number(t.dataset.idx),1);renderQuizEditor();}},
-  'quiz-send-now':()=>{const q=buildQuizFromDraft();if(q){ui.quizDraft=null;sendQuiz(q);}},
+  'quiz-send-now':()=>{const q=buildQuizFromDraft();if(q)sendQuiz(q);},
+  'quiz-library':()=>{renderQuizLibrary();},
+  'quiz-lib-back':()=>{renderQuizEditor();},
+  'quiz-lib-close':()=>{closeModal();},
+  'quiz-lib-save':()=>{saveDraftToLibrary();},
+  'quiz-lib-use':t=>{loadQuizFromLibrary(t.dataset.id);},
+  'quiz-lib-edit':t=>{loadQuizFromLibrary(t.dataset.id,true);},
+  'quiz-lib-del':t=>{deleteQuizFromLibrary(t.dataset.id);},
   'quiz-locate':()=>{
     const conv=activeConv();if(!conv||!state.quizUnread)return;
     const msgId=state.quizUnread[conv.id];if(!msgId)return;
@@ -5095,7 +5835,8 @@ const ACTIONS={
     const catSel=$('[data-role=card-cat]',box);
     const cat=inOwn?(image?STICKER_GROUP:(catSel&&OWN_CATS.indexOf(catSel.value)>=0?catSel.value:ui.ownFilter)):null;
     const subSel=$('[data-role=card-subgroup]',box);
-    const subgroup=inOwn&&subSel&&ownGroupsOf(oc.id).some(g=>g.name===subSel.value)?subSel.value:OWN_DEFAULT_GROUP;
+    let subgroup=inOwn&&subSel&&ownGroupsOf(oc.id).some(g=>g.name===subSel.value)?subSel.value:ownFallbackGroup(oc.id);
+    if(inOwn&&subgroup===OWN_DEFAULT_GROUP&&ownDefaultWasRemoved(oc.id))subgroup=ownFallbackGroup(oc.id);
     const id=t.dataset.id;
     if(id){
       const text=raw.trim();
@@ -5162,15 +5903,20 @@ const ACTIONS={
   'card-bulk-clear':()=>{ui.selected.clear();renderCardList();},
   'card-filter':t=>{ui.filter=t.dataset.name;renderCards();},
   'owncard-filter':t=>{ui.ownFilter=t.dataset.name;ui.selected.clear();renderOwnCards();},
-  'owncard-group-manage':()=>{if(!ownConv()){toast('请先进入某位联系人的专属字卡');return;}showModal(ownGroupManagerHTML());},
+  'owncard-group-manage':()=>{if(!ownConv()){toast('请先进入某位联系人的专属字卡');return;}ui.ownGroupSelected.clear();showModal(ownGroupManagerHTML());},
   'own-group-add':()=>{
     const c=ownConv();if(!c)return;
     const v=readInputValue('new-own-group').trim().slice(0,40);
     if(!v){toast('请输入名称');return;}
-    if(v===OWN_DEFAULT_GROUP){toast('「默认」为内置分组');return;}
-    if(ownGroupsOf(c.id).some(g=>g.name===v)){toast('分组已存在');return;}
-    ownGroupsOf(c.id).push({name:v,blocked:false});
-    saveState();flushSave();renderCurrent();showModal(ownGroupManagerHTML());toast('分组已创建');
+    if(v===OWN_DEFAULT_GROUP){
+      if(!ownDefaultWasRemoved(c.id)){toast('分组已存在');return;}
+      state.ownDefaultRemoved[c.id]=false;ownGroupsOf(c.id);  /* 用户主动重建，恢复正常补回机制 */
+    }else{
+      if(ownGroupsOf(c.id).some(g=>g.name===v)){toast('分组已存在');return;}
+      ownGroupsOf(c.id).push({name:v,blocked:false});
+    }
+    ui.ownGroupSelected.clear();
+    saveState();flushSave();renderCurrent();showModal(ownGroupManagerHTML());toast(v===OWN_DEFAULT_GROUP?'默认分组已恢复':'分组已创建');
   },
   'own-group-rename':t=>{
     const c=ownConv();if(!c)return;
@@ -5185,21 +5931,43 @@ const ACTIONS={
     const old=t.dataset.old,v=readInputValue('rename-own-group').trim().slice(0,40);
     if(!v){toast('请输入名称');return;}
     if(v===old){showModal(ownGroupManagerHTML());return;}
-    if(v===OWN_DEFAULT_GROUP||ownGroupsOf(c.id).some(g=>g.name===v)){toast('分组已存在或为内置分组');return;}
-    const g=ownGroupsOf(c.id).find(x=>x.name===old);if(g)g.name=v;
+    if((v===OWN_DEFAULT_GROUP&&!ownDefaultWasRemoved(c.id))||(v!==OWN_DEFAULT_GROUP&&ownGroupsOf(c.id).some(g=>g.name===v))){toast('分组已存在或为内置分组');return;}
+    const g=ownGroupsOf(c.id).find(x=>x.name===old);if(!g)return;
+    g.name=v;
+    if(v===OWN_DEFAULT_GROUP)state.ownDefaultRemoved[c.id]=false;
+    if(old===OWN_DEFAULT_GROUP&&v!==OWN_DEFAULT_GROUP)state.ownDefaultRemoved[c.id]=true;
     state.cards.forEach(x=>{if(x.owner===c.id&&ownCardGroup(x)===old)x.subgroup=v;});
     if(ui.ownGroup===old)ui.ownGroup=v;
+    ui.ownGroupSelected.clear();
     saveState();renderCurrent();showModal(ownGroupManagerHTML());toast('已重命名');
   },
   'own-group-del':t=>{
     const c=ownConv();if(!c)return;
     const name=t.dataset.name;
-    if(name===OWN_DEFAULT_GROUP){toast('默认分组不可删除');return;}
-    confirmBox('删除分组','「'+name+'」里的专属字卡会一并删除，确定继续？',()=>{
-      if(state.ownGroups&&state.ownGroups[c.id])state.ownGroups[c.id]=state.ownGroups[c.id].filter(g=>g.name!==name);
-      state.cards=state.cards.filter(x=>!(x.owner===c.id&&ownCardGroup(x)===name));
-      if(ui.ownGroup===name)ui.ownGroup='全部';
-      ui.selected.clear();saveState();renderCurrent();showModal(ownGroupManagerHTML());toast('已删除分组');
+    const extra=name===OWN_DEFAULT_GROUP?'（默认分组删除后不会再自动恢复）':'';
+    confirmBox('删除分组','「'+name+'」里的专属字卡会一并删除'+extra+'，确定继续？',()=>{
+      deleteOwnGroups([name]);
+      ui.ownGroupSelected.clear();
+      saveState();flushSave();renderCurrent();showModal(ownGroupManagerHTML());toast('已删除分组');
+    });
+  },
+  'own-group-select-all':()=>{
+    const c=ownConv();if(!c)return;
+    const names=ownGroupsOf(c.id).map(g=>g.name),set=groupSelection('own');
+    const all=names.length>0&&names.every(n=>set.has(n));
+    set.clear();if(!all)names.forEach(n=>set.add(n));
+    showModal(ownGroupManagerHTML());
+  },
+  'own-group-bulk-del':()=>{
+    const c=ownConv();if(!c)return;
+    const names=Array.from(groupSelection('own'));
+    if(!names.length){toast('请先勾选分组');return;}
+    const label=names.map(n=>'「'+n+'」').join('、');
+    const extra=names.indexOf(OWN_DEFAULT_GROUP)>=0?'（含默认分组，删除后不会再自动恢复）':'';
+    confirmBox('批量删除分组',label+extra+'及其专属字卡会一并删除，确定继续？',()=>{
+      const n=deleteOwnGroups(names);
+      ui.ownGroupSelected.clear();
+      saveState();flushSave();renderCurrent();showModal(ownGroupManagerHTML());toast('已删除 '+n+' 个分组');
     });
   },
   'card-menu':()=>openMenu([
@@ -5268,6 +6036,7 @@ const ACTIONS={
     if(state.groups.some(g=>g.name===v)){toast('分组已存在');return;}
     state.groups.push({name:v,blocked:false});
     if(v==='默认')state.defaultGroupRemoved=false;  /* 用户主动重建默认分组，恢复正常补回机制 */
+    ui.groupSelected.clear();
     saveState();flushSave();renderCurrent();  /* v139：立即写盘，避免 iOS 切后台丢分组 */
     showModal(groupManagerHTML());toast('分组已创建');
   },
@@ -5289,6 +6058,7 @@ const ACTIONS={
     state.cards.forEach(c=>{if(c.group===old)c.group=v;});
     if(v==='默认')state.defaultGroupRemoved=false;  /* 重命名回默认分组，恢复正常补回机制 */
     if(ui.cardGroup===old)ui.cardGroup=v;
+    ui.groupSelected.clear();
     saveState();renderCurrent();showModal(groupManagerHTML());toast('已重命名');
   },
   'group-block':t=>{
@@ -5296,17 +6066,33 @@ const ACTIONS={
   },
   'group-del':t=>{
     const name=t.dataset.name;
-    if(isSpecialGroup(name)||isContactGroup(name)){toast('该分组不可删除');return;}
+    if(!isPublicGroupDeletable(name)){toast('该分组不可删除');return;}
     confirmBox('删除分组','「'+name+'」及其字卡将被删除，确定继续？',()=>{
-      state.groups=state.groups.filter(g=>g.name!==name);
-      state.cards=state.cards.filter(c=>c.group!==name);
-      if(name==='默认')state.defaultGroupRemoved=true;  /* 记住用户主动删除，后续加载不再补回 */
-      if(ui.cardGroup===name)ui.cardGroup='全部';
+      deletePublicGroups([name]);
+      ui.groupSelected.clear();
       saveState();renderCurrent();toast('已删除分组');
     });
   },
-  'card-group-manage':()=>showModal(groupManagerHTML()),
+  'group-select-all':()=>{
+    const names=state.groups.filter(g=>isPublicGroupDeletable(g.name)).map(g=>g.name),set=groupSelection('public');
+    const all=names.length>0&&names.every(n=>set.has(n));
+    set.clear();if(!all)names.forEach(n=>set.add(n));
+    showModal(groupManagerHTML());
+  },
+  'group-bulk-del':()=>{
+    const names=Array.from(groupSelection('public'));
+    if(!names.length){toast('请先勾选分组');return;}
+    const label=names.map(n=>'「'+n+'」').join('、');
+    confirmBox('批量删除分组',label+'及其字卡将被删除，确定继续？',()=>{
+      const n=deletePublicGroups(names);
+      ui.groupSelected.clear();
+      saveState();renderCurrent();showModal(groupManagerHTML());toast('已删除 '+n+' 个分组');
+    });
+  },
+  'card-group-manage':()=>{ui.groupSelected.clear();showModal(groupManagerHTML());},
   'theme-set':t=>{const v=t.dataset.val;if(androidStandalone()&&v==='auto')return;state.config.theme=v;saveState();applyAppearance();renderCurrent();},
+  /* v173：整体配色即时生效。暗黑模式下变量不会写入，切回浅色后自动恢复所选配色 */
+  'palette-set':t=>{const v=t.dataset.val;if(v!==DEFAULT_PALETTE&&!paletteById(v))return;state.config.palette=v;saveState();applyAppearance();renderCurrent();toast('配色已切换');},
   'delay-unit':t=>{setPath(state,t.dataset.path,t.dataset.val);saveState();renderCurrent();},
   /* v140：聊天背景按会话独立。从聊天「…」菜单进入，只作用于当前联系人/群聊 */
   'bg-upload':()=>{
@@ -5433,9 +6219,11 @@ function purgeConversation(id){
   const validContactGroups=new Set(state.cards.filter(c=>c.owner).map(c=>c.group));
   state.groups=(state.groups||[]).filter(g=>g.name!==oldGroup&&(!isContactGroup(g.name)||validContactGroups.has(g.name)));
   if(state.ownGroups)delete state.ownGroups[id];
+  if(state.ownDefaultRemoved)delete state.ownDefaultRemoved[id];
   /* v123：删除联系人时同步移除其专属灵感拾取，公共灵感与其他联系人的分类不受影响 */
   state.inspiration=(state.inspiration||[]).filter(c=>c.owner!==id);
   if(ui.inspFilter===id)ui.inspFilter='global';
+  if(ui.wordStatConv===id)ui.wordStatConv='';  /* v208：统计对象被删除时回退到全部联系人 */
   if(state.quizUnread)delete state.quizUnread[id];
   if(state.reactionUnread)delete state.reactionUnread[id];
   Object.keys(state.pendingReactions||{}).forEach(mid=>{
@@ -5443,8 +6231,21 @@ function purgeConversation(id){
     if(msgIds.has(mid)||!p||p.convId===id){clearTimeout(ui.reactionTimers[mid]);delete ui.reactionTimers[mid];delete state.pendingReactions[mid];}
   });
   msgIds.forEach(mid=>{clearTimeout(ui.quizTimers[mid]);delete ui.quizTimers[mid];});
-  Object.keys(state.diary||{}).forEach(k=>{(state.diary[k].entries||[]).forEach(e=>{if(e.convId===id)e.convId=fallback;});});
-  (state.letters||[]).forEach(l=>{if(l.toConvId===id)l.toConvId=fallback;});
+  /* v189：删除联系人后该联系人的任何数据都要清除，不再转移到其他联系人。
+     日记按 convId 过滤，信件整条线程删除；主动寄信周期/草稿/定时器同样移除。 */
+  Object.keys(state.diary||{}).forEach(k=>{
+    const day=state.diary[k];
+    if(day&&Array.isArray(day.entries))day.entries=day.entries.filter(e=>e&&e.convId!==id);
+  });
+  const goneLetterIds=new Set((state.letters||[]).filter(l=>l.toConvId===id).map(l=>l.id));
+  state.letters=(state.letters||[]).filter(l=>l.toConvId!==id);
+  goneLetterIds.forEach(lid=>{clearTimeout(ui.letterTimers[lid]);delete ui.letterTimers[lid];});
+  if(goneLetterIds.has(ui.letterActiveId)){ui.letterActiveId=null;ui.letterView='list';}
+  if(goneLetterIds.has(ui.letterReplyTo))ui.letterReplyTo=null;
+  clearProactiveTimer(id);
+  if(state.letterProactive)delete state.letterProactive[id];
+  if(state.letterDrafts)delete state.letterDrafts[id];
+  recountLetterUnread();
   cardIds.forEach(cid=>ui.selected.delete(cid));
   msgIds.forEach(mid=>ui.peek.delete(mid));
   /* v163：删除联系人时同步清理其通话记录 */
@@ -5457,6 +6258,8 @@ function purgeConversation(id){
     delete ui.replyTimers[id];
   }
   if(ui.replyBatch[id]){(ui.replyBatch[id]||[]).forEach(k=>clearTimeout(k));delete ui.replyBatch[id];}
+  if(ui.replyCheckTimers&&ui.replyCheckTimers[id]){clearTimeout(ui.replyCheckTimers[id]);delete ui.replyCheckTimers[id];}
+  if(state.replyChecks)delete state.replyChecks[id];
   if(state.pendingReplies&&state.pendingReplies[id])delete state.pendingReplies[id];
   if(ui.userMsgTick)delete ui.userMsgTick[id];
   if(ui.typingConv===id){ui.typing=false;ui.typingConv=null;}
@@ -5502,6 +6305,18 @@ function onClick(e){
 }
 function onChange(e){
   const t=e.target;
+  if(t.dataset&&t.dataset.role==='group-check'){
+    const set=groupSelection('public');
+    if(t.checked)set.add(t.dataset.name);else set.delete(t.dataset.name);
+    const row=t.closest&&t.closest('.group-manage-row');if(row)row.classList.toggle('selected',t.checked);
+    syncGroupBatchBar('public');return;
+  }
+  if(t.dataset&&t.dataset.role==='own-group-check'){
+    const set=groupSelection('own');
+    if(t.checked)set.add(t.dataset.name);else set.delete(t.dataset.name);
+    const row=t.closest&&t.closest('.group-manage-row');if(row)row.classList.toggle('selected',t.checked);
+    syncGroupBatchBar('own');return;
+  }
   if(t.matches('[data-bind]')){
     let v=t.value;
     if(t.type==='checkbox')v=t.checked;
@@ -5513,6 +6328,7 @@ function onChange(e){
   }
   if(t.dataset.role==='card-group-sel'){ui.cardGroup=t.value;renderCardList();return;}
   if(t.dataset.role==='own-group-sel'){ui.ownGroup=t.value;ui.selected.clear();renderCardList();return;}
+  if(t.dataset.role==='wordstat-conv'){ui.wordStatConv=t.value||'';ui.wordStatMonth='';showWordStatModal();return;}
 }
 function onInput(e){
   const t=e.target;
@@ -5629,9 +6445,13 @@ function bindEvents(){
     if(!t||!t.id||t.id!=='chat-scroll')return;
     clearTimeout(navScrollTimer);
     navScrollTimer=setTimeout(()=>saveNav({scroll:t.scrollTop}),120);
+    /* v194：上滑触顶自动加载更早消息；loadEarlierMessages 内部用 ui.chatLoadingMore 防重复 */
+    if(ui.screen==='chat'&&t.scrollTop<=8)loadEarlierMessages();
   },true);
   document.addEventListener('change',onChange);
   document.addEventListener('input',onInput);
+  /* v189：门禁期间的 Tab 焦点陷阱，必须在其他 keydown 处理之前拦截（捕获阶段） */
+  document.addEventListener('keydown',gateFocusTrap,true);
   document.addEventListener('keydown',e=>{
     /* 中文输入法组合期间 Enter 用于选词，绝不能当作发送；draftComposing 由 compositionstart/end 维护 */
     if(e.target&&e.target.id==='draft'&&e.key==='Enter'&&!e.shiftKey&&!ui.draftComposing&&!e.isComposing&&e.keyCode!==229){
@@ -5670,25 +6490,25 @@ function bindEvents(){
     const target=SCREENS.indexOf(h)>=0?h:'conversations';
     /* v160：从写信界面离开（切 tab / 浏览器后退前进）时，若有未寄出内容则先询问暂存。
        把地址栏先还原到 letters 并停在写信页，用户选择暂存/丢弃后再真正跳转。 */
-    if(ui.screen==='letters'&&ui.letterView==='compose'&&target!=='letters'){
+    if(ui.screen==='letters'&&ui.letterComposeOpen&&target!=='letters'){
       history.replaceState(null,'','#letters');
-      guardComposeExit(()=>{ui.letterView='list';ui.letterActiveId=null;ui.letterQuoteExpanded=false;go(target);});
+      guardComposeExit(()=>{ui.letterComposeOpen=false;ui.letterDraft=null;ui.letterReplyTo=null;go(target);});
       return;
     }
     renderScreen(target);
   });
   /* 屏幕旋转或窗口尺寸变化后，把通话缩略窗重新限制回手机容器内 */
-  window.addEventListener('resize',()=>{if(ui.call&&ui.call.mini)renderCall();});
-  window.addEventListener('orientationchange',()=>{if(ui.call&&ui.call.mini)renderCall();});
+  window.addEventListener('resize',()=>{syncLayoutMetrics();if(ui.call&&ui.call.mini)renderCall();});
+  window.addEventListener('orientationchange',()=>{syncLayoutMetrics();if(ui.call&&ui.call.mini)renderCall();});
   window.addEventListener('beforeunload',()=>{saveLetterDraft();flushSave();});
   const syncSystemTheme=()=>{if(state.config.theme==='auto')applyAppearance();ensureTabbar();setTimeout(ensureTabbar,0);};
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){saveLetterDraft();flushSave();syncSWConfig();return;}
     /* 回到前台：Wake Lock 在页面隐藏时会被系统自动释放，需重新申请；心跳在后台仍持续运行 */
     if(state.config.keepAlive)requestWakeLock();
-    syncSWConfig();syncSystemTheme();reconcileBackground();reconcileAutoHangup();renderCurrent();
+    syncSWConfig();syncSystemTheme();syncLayoutMetrics();reconcileBackground();reconcileAutoHangup();renderCurrent();
   });
-  window.addEventListener('pageshow',syncSystemTheme);
+  window.addEventListener('pageshow',()=>{syncSystemTheme();syncLayoutMetrics();});
   if('serviceWorker' in navigator){
     navigator.serviceWorker.addEventListener('message',e=>{
       if(e.data&&e.data.type==='proactive-tick')reconcileBackground();
@@ -5729,6 +6549,10 @@ async function init(){
   if(state.config.theme==='auto'&&androidStandalone()){state.config.theme=systemPrefersDark()?'dark':'light';flushSave();}
   const restoredConv=rebuild&&convById(nav.convId)?nav.convId:null;
   ui.convId=restoredConv||(state.conversations[0]&&state.conversations[0].id);
+  /* v194：重建时恢复该会话的分页展开条数，使上面记录的 scrollTop 落在同一批消息上 */
+  if(restoredConv&&typeof nav.chatVisible==='number'&&nav.chatVisible>CHAT_PAGE_SIZE){
+    ui.chatVisible[restoredConv]=nav.chatVisible;
+  }
   const nd=new Date();ui.calYear=nd.getFullYear();ui.calMonth=nd.getMonth()+1;ui.calDay=todayKey();
   applyAppearance();
   registerSW();
@@ -5752,32 +6576,32 @@ async function init(){
   syncSWConfig();
   renderCall();
   scheduleIncomingCall();
-  /* v126：密码核对先于一切界面，未输入正确密码前无法操作应用 */
-  showPasswordGate();
+  /* v187：密码弹窗等开屏动画结束后再出现；公告仍要等密码通过，由 submitSitePassword 触发 */
+  const afterSplash=()=>{showPasswordGate();showAnnouncement();};
   /* 主题切换重建时跳过开屏动画，避免"重新启动"的观感；正常冷启动仍播开场 */
   if(rebuild){
     const sp=$('#splash');if(sp)sp.remove();
     document.documentElement.classList.remove('restore-mode');
     applyAppearance();
-    showAnnouncement();
-  }else startSplash(showAnnouncement);
-  /* v107：主题切换重建后布局在下一帧才稳定，补几次自愈确保底栏节点与显隐正确 */
-  ensureTabbar();
-  if(window.requestAnimationFrame)requestAnimationFrame(ensureTabbar);
-  setTimeout(ensureTabbar,300);
+    afterSplash();
+  }else startSplash(afterSplash);
+  /* v107/v206：主题切换重建后布局在下一帧才稳定，补几次自愈确保底栏节点、显隐与安全区正确 */
+  syncLayoutMetrics();
+  if(window.requestAnimationFrame)requestAnimationFrame(syncLayoutMetrics);
+  setTimeout(syncLayoutMetrics,300);
   /* 刷新快照为当前状态与系统主题，保证下次冷启动不会误判为主题重建。
      聊天页重建恢复时必须显式写回原滚动位置，否则会被 renderScreen 的贴底值覆盖。 */
   saveNav(restoreScroll!=null?{screen:screen,convId:ui.convId,scroll:restoreScroll}:{screen:screen,convId:ui.convId});
 }
-/* 只读规则探针：供自动化回归直接检查常量与概率分布；产品逻辑完全不依赖它。
-   与 __pickTrace 一样默认无副作用，仅被调用时才返回快照或构造测试场景。 */
+/* 规则探针：默认只暴露无副作用方法，供自动化回归检查常量与概率分布，产品逻辑完全不依赖它。
+   会改写本地存档的方法（capture/setScene/normalizeCheck）仅在 ?test=1 时挂载，
+   避免控制台误调用污染用户数据。 */
 window.__rulesProbe={
   consts:()=>({BURST_WINDOW_MS,BURST_REPLY_RATE,POKE_RATE,STICKER_REPLY_RATE}),
   inspOn:()=>state.config.inspirationEnabled!==false,
   inspCount:()=>(state.inspiration||[]).length,
   replyWeights:(convId)=>replySourceWeights(convId||activeConv()&&activeConv().id).weights,
   inspPoolSize:(convId)=>cardPoolParts(convId||activeConv()&&activeConv().id).insp.length,
-  capture:(text,convId)=>captureInspiration(text,convId||activeConv()&&activeConv().id),
   roundBusy:(convId)=>replyRoundBusy(convId||activeConv()&&activeConv().id),
   check:(convId)=>{const c=state.replyChecks&&state.replyChecks[convId||activeConv()&&activeConv().id];return c?{start:c.start,end:c.end,count:c.count,decided:!!c.decided,hit:!!c.hit,waiting:!!c.waiting}:null;},
   typingFor:(convId)=>typingVisibleFor(convId||activeConv()&&activeConv().id),
@@ -5785,8 +6609,11 @@ window.__rulesProbe={
   pick:(n,convId)=>pickCards(n,true,convId||activeConv()&&activeConv().id),
   join:()=>replyCount(),
   letterWeights:(convId)=>letterReplySourceWeights(convId||activeConv()&&activeConv().id).weights,
-  letterTexts:(convId)=>letterReplyTexts(convId||activeConv()&&activeConv().id),
-  setScene:o=>{
+  letterTexts:(convId)=>letterReplyTexts(convId||activeConv()&&activeConv().id)
+};
+if(/[?&]test=1(?:&|$|#)/.test(location.search)){
+  window.__rulesProbe.capture=(text,convId)=>captureInspiration(text,convId||activeConv()&&activeConv().id);
+  window.__rulesProbe.setScene=o=>{
     const conv=id=>({id:id,type:'single',name:id==='ruleC1'?'甲':'乙',avatar:null,color:'#888',messages:[],background:null,inspOwn:true,memberProfiles:{}});
     state.conversations=o.multi?[conv('ruleC1'),conv('ruleC2')]:[conv('ruleC1')];
     state.cards=[{id:'pub1',text:'PUB_TAG',image:null,group:'默认',createdAt:1,blocked:false}];
@@ -5797,14 +6624,14 @@ window.__rulesProbe={
     state.config.joinMode=o.joinMode||'off';
     state.groups=[{name:'默认',blocked:false},{name:'表情包',blocked:false},{name:'emoji',blocked:false},{name:'拍一拍文案',blocked:false}];
     return 1;
-  },
-  normalizeCheck:()=>{
+  };
+  window.__rulesProbe.normalizeCheck=()=>{
     state.replyChecks['ghost']={start:Date.now(),end:Date.now()+8000,count:1,decided:false,hit:false};
     state.letterDrafts['ghost']={blocks:[{t:'text',v:'x'}],ts:Date.now()};
     state.callLogs=[{id:'bad',convId:'ghost',at:Date.now(),duration:0},{id:'ok',convId:'ruleC1',at:Date.now(),duration:30}];
     state=normalize(state);
     return {checks:Object.keys(state.replyChecks||{}),drafts:Object.keys(state.letterDrafts||{}),logs:(state.callLogs||[]).map(x=>x.id)};
-  }
-};
+  };
+}
 init();
 })();
