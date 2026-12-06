@@ -28,7 +28,13 @@
    v214 调整：移除日历日期格子上的心情贴纸emoji展示模块；日记条目与心情选择功能保持不变。
    v215 修复：刷新后内容全部消失——bindEvents 在 loadState 完成前就注册了 beforeunload/visibilitychange，页面若在存档读入前被刷新或隐藏，flushSave 会用初始默认状态覆盖真实存档；现在存档就绪前禁止写盘。
    v216 重构：书信模块改为线程模型——一封信 = 一条 thread，每次回信只追加 turn；写信列表只列用户寄出的整封，收信按联系人分类，详情完整显示每轮往来；超 100 字自动折叠；草稿只在写信入口恢复；旧存档一次性迁移。
-   v217 调整：iOS 独立 App 系统状态栏跟随整体配色——浅色选中莫兰迪配色时切透明栏（白色图标）+ 顶部安全区色带，颜色取所选主色加深；开屏/默认配色/普通网页保持原样。 */
+   v217-v223 状态栏多次调整（跟随配色 / 渐变衔接 / 透明栏无痕 / 逐版回退），效果均不理想。
+   v224 曾将状态栏完全交还系统并写死 default，但实测 iOS 深色偏好下状态栏仍白底（default 恒为白底黑字）。
+   v225 修正：状态栏改按「系统深浅色」在启动时设置——深色 black（黑底白字）、浅色 default（白底黑字），
+   在 index.html head 内联脚本最早时机执行并由 app.js 兜底，与网站主题无关。
+   v226 跟进：iOS 主屏 App 运行中切系统深浅色无法无痕改状态栏（meta 只在加载时读、iOS 不认 theme-color），
+   故检测系统偏好相对启动快照变化、且仅 iOS 独立 App 时，保存数据后 reload 一次让 head 脚本重设 meta；
+   普通浏览器/Android 不受影响。theme-color 维持静态双 media；v211-v216 的其它功能改动全部保留。 */
 (function(){
 'use strict';
 
@@ -1658,6 +1664,37 @@ function cardsTXT(list){
 function systemPrefersDark(){
   try{return window.matchMedia('(prefers-color-scheme: dark)').matches;}catch(e){return false;}
 }
+/* v225：状态栏样式只由系统深浅色决定——深色 black（黑底白字）、浅色 default（白底黑字）。
+   与网站主题无关。iOS 独立 App 真正的设置点在 index.html head 的内联脚本（启动时最早时机），
+   这里再设一次作为其它 WebView 的兜底；绝不在 applyAppearance 中调用，避免网站切主题改状态栏。 */
+function statusBarStyleFor(dark){return dark?'black':'default';}
+function setStatusBarBySystem(){
+  try{
+    const sb=$('meta[name=apple-mobile-web-app-status-bar-style]');
+    if(sb)sb.setAttribute('content',statusBarStyleFor(systemPrefersDark()));
+  }catch(e){}
+}
+/* v226：iOS 主屏 App 运行中切系统深浅色时状态栏不跟随（meta 只在加载时读一次，iOS 又不认 theme-color）。
+   唯一可行办法是检测系统偏好相对启动快照发生变化时，保存数据后 reload 一次，
+   让 index.html head 内联脚本按新偏好重设状态栏 meta。仅 iOS 独立 App 参与：
+   普通浏览器状态栏由浏览器控制、Android WebAPK 切深浅色会自行重建 Activity，都不该 reload。
+   reload 后重新建立快照，故不会循环。 */
+let bootSysDark=null;
+try{bootSysDark=systemPrefersDark();}catch(e){}
+function isIOSStandaloneApp(){
+  try{return navigator.standalone===true;}catch(e){return false;}
+}
+function shouldReloadForSystemTheme(standalone,bootDark,nowDark){
+  return !!(standalone&&typeof bootDark==='boolean'&&typeof nowDark==='boolean'&&nowDark!==bootDark);
+}
+function maybeReloadForSystemTheme(){
+  let now=false;
+  try{now=systemPrefersDark();}catch(e){return;}
+  if(!shouldReloadForSystemTheme(isIOSStandaloneApp(),bootSysDark,now))return;
+  try{saveLetterDraft();}catch(e){}
+  flushSave();
+  try{location.reload();}catch(e){}
+}
 /* v108：仅安卓独立应用（WebAPK/桌面快捷方式）锁定手动主题。
    判定必须同时满足：UA 含 Android、以 standalone/fullscreen 显示、且不是 iOS（navigator.standalone 为 iOS）。
    普通安卓浏览器标签页与所有 iOS 设备（含 iOS 主屏应用）均不命中，照旧可用「跟随系统」。 */
@@ -1714,37 +1751,9 @@ function saveNav(patch){
     localStorage.setItem(NAV_KEY,JSON.stringify(data));
   }catch(e){}
 }
-/* theme-color：HTML 里预置 light/dark 两条带 media 的静态 meta，交给浏览器按系统偏好原生
-   切换状态栏颜色（运行期 JS 改单条 content 在 Android 上不可靠）。仅当处于开屏阶段或用户
-   手动指定浅色/深色时，才在 head 最前面插一条无 media 的覆盖 meta 接管。 */
-let themeOverrideMeta=null;
-/* v217：iOS 独立 App 状态栏实际底色。系统只有 default/black/black-translucent 三种样式，
-   要让颜色跟配色走只能用透明栏 + 顶部色带；白色系统图标要求底色足够深，
-   故取所选配色的主色加深（与 --bubble-mine 同源）。开屏保持白色，暗色用页面底色。 */
-function statusBarColor(dark,splashVisible,palette){
-  if(splashVisible)return '#ffffff';
-  if(dark)return '#141414';
-  if(palette)return paletteDarken(palette.colors[0],.72);
-  return '#6b6b6b';
-}
-function syncThemeColor(dark,splashVisible,mode,paletteBg){
-  const head=document.head;
-  if(!head)return;
-  const needOverride=!!(splashVisible||mode==='dark'||mode==='light'||paletteBg);
-  if(!needOverride){
-    if(themeOverrideMeta){try{themeOverrideMeta.remove();}catch(e){}themeOverrideMeta=null;}
-    return;
-  }
-  const color=splashVisible?'#ffffff':(mode==='dark'?'#141414':(paletteBg||'#ffffff'));
-  if(!themeOverrideMeta){
-    themeOverrideMeta=document.createElement('meta');
-    themeOverrideMeta.setAttribute('name','theme-color');
-    themeOverrideMeta.setAttribute('data-role','theme-override');
-    head.insertBefore(themeOverrideMeta,head.firstChild);
-  }
-  themeOverrideMeta.content=color;
-  themeOverrideMeta.setAttribute('content',color);
-}
+/* v224：系统状态栏完全交给系统原生——浅色保持浅色、深色保持深色，不受网站主题影响。
+   JS 不再改写 apple-mobile-web-app-status-bar-style，也不动态插入/覆盖 theme-color；
+   index.html 里预置的静态 meta（default + 按系统偏好 media 的 theme-color）由系统原生处理。 */
 /* v140：聊天背景按会话独立。图片挂在滚动容器上，滚动时背景不跟随移动；
    暗色模式把半透明黑层作为第一层，只压暗背景不影响消息。切换会话时由 renderChat 调用。 */
 function applyChatBackground(){
@@ -1797,26 +1806,13 @@ function applyAppearance(){
   let standalone=false;
   try{standalone=!!(navigator.standalone||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches));}catch(e){}
   document.documentElement.classList.toggle('standalone',standalone);
-  /* iOS 独立 App：开屏动画为白色全屏，开场阶段用浅底黑字(default)状态栏与白底衔接；
-     动画结束后 light 主题维持 default，dark 主题改透明(black-translucent)让深色延伸顶部 */
-  const splash=$('#splash');
-  const splashVisible=!!splash&&!splash.classList.contains('hide');
-  const sb=$('meta[name=apple-mobile-web-app-status-bar-style]');
+  /* v224：系统状态栏不参与任何网站逻辑——由系统按自身浅/深色偏好原生绘制，
+     网站主题切换（含开屏）都不改写状态栏 meta，也不动态覆盖 theme-color。 */
   /* 字号、配色与字体固定由样式表控制，清除旧版本可能残留的覆盖 */
   const root=document.documentElement.style;
   ['--accent','--fs','--font-base','--font-bubble'].forEach(k=>root.removeProperty(k));
   /* v173：浅色主题套用所选配色；暗黑模式不写任何覆盖变量，保持原样 */
-  const pal=applyPalette(dark);
-  /* v217：iOS 独立 App 的系统状态栏跟随所选配色。系统栏只有 default/black/black-translucent
-     三种样式，iOS 不读 theme-color，因此改用透明栏（白色图标）+ 顶部安全区色带；
-     仅在浅色且选了莫兰迪配色时接管，默认配色与开屏阶段保持系统原样，暗色沿用原逻辑。 */
-  let iosSB=false;
-  try{iosSB=!!(navigator.standalone||(standalone&&isIOSDevice()));}catch(e){}
-  const themedSB=iosSB&&!splashVisible&&!!pal;
-  if(sb)sb.content=(themedSB||(dark&&!splashVisible))?'black-translucent':'default';
-  document.documentElement.classList.toggle('statusbar-themed',themedSB);
-  root.setProperty('--status-bar-bg',statusBarColor(dark,splashVisible,pal));
-  syncThemeColor(dark,splashVisible,c.theme,pal&&pal.colors[3]);
+  applyPalette(dark);
   let st=$('#custom-style');
   if(!st){st=document.createElement('style');st.id='custom-style';document.head.appendChild(st);}
   /* 气泡代码只编译到聊天区；预览使用同一编译函数，仅作用域不同 */
@@ -6724,6 +6720,7 @@ function bindEvents(){
     /* 回到前台：Wake Lock 在页面隐藏时会被系统自动释放，需重新申请；心跳在后台仍持续运行 */
     if(state.config.keepAlive)requestWakeLock();
     syncSWConfig();syncSystemTheme();syncLayoutMetrics();reconcileBackground();reconcileAutoHangup();renderCurrent();
+    maybeReloadForSystemTheme(); /* v226：iOS 主屏 App 后台切了系统深浅色，回前台时重载跟随 */
   });
   window.addEventListener('pageshow',()=>{syncSystemTheme();syncLayoutMetrics();});
   if('serviceWorker' in navigator){
@@ -6734,7 +6731,7 @@ function bindEvents(){
   const mq=window.matchMedia('(prefers-color-scheme: dark)');
   /* 系统深浅切换时先打标记再同步主题：WebAPK 可能紧接着重建 Activity，
      标记用于在重建后的新页面里跳过开屏并恢复现场。 */
-  const onSystemThemeChange=()=>{markThemeSwitch();syncSystemTheme();};
+  const onSystemThemeChange=()=>{markThemeSwitch();syncSystemTheme();maybeReloadForSystemTheme();};
   if(mq.addEventListener)mq.addEventListener('change',onSystemThemeChange);
   else if(mq.addListener)mq.addListener(onSystemThemeChange);
 }
@@ -6743,8 +6740,7 @@ function startSplash(onDone){
   const sp=$('#splash');
   if(!sp){if(cb)cb();return;}
   let done=false;
-  /* 开场动画淡出移除后，按当前主题恢复状态栏：白色开场阶段为浅底黑字，
-     之后 light 主题维持浅底黑字，dark 主题改为透明让深色延伸顶部，均保证状态栏文字清晰 */
+  /* 开场动画淡出移除后重算页面外观；系统状态栏始终交给系统原生，不在这里改动 */
   const end=()=>{if(done)return;done=true;sp.classList.add('hide');setTimeout(()=>{sp.remove();applyAppearance();if(cb)cb();},760);};
   sp.addEventListener('click',end);
   setTimeout(end,2500);
@@ -6762,6 +6758,7 @@ async function init(){
     (nav&&typeof nav.sysDark==='boolean'&&nav.sysDark!==systemPrefersDark()));
   state=await loadState();
   stateLoaded=true;
+  try{bootSysDark=systemPrefersDark();}catch(e){} /* v226：重载后的新页面重建系统偏好快照，避免循环重载 */
   await loadGateDone();
   /* v108：首次安装（无存档，makeDefaults 未经 normalize）在安卓独立应用里同样要锁定手动主题 */
   if(state.config.theme==='auto'&&androidStandalone()){state.config.theme=systemPrefersDark()?'dark':'light';flushSave();}
@@ -6772,6 +6769,7 @@ async function init(){
     ui.chatVisible[restoredConv]=nav.chatVisible;
   }
   const nd=new Date();ui.calYear=nd.getFullYear();ui.calMonth=nd.getMonth()+1;ui.calDay=todayKey();
+  setStatusBarBySystem(); /* v225：启动时按系统深浅色设定状态栏，与网站主题无关；仅限此处调用一次 */
   applyAppearance();
   registerSW();
   const h=location.hash.slice(1);
@@ -6827,7 +6825,9 @@ window.__rulesProbe={
   pick:(n,convId)=>pickCards(n,true,convId||activeConv()&&activeConv().id),
   join:()=>replyCount(),
   letterWeights:(convId)=>letterReplySourceWeights(convId||activeConv()&&activeConv().id).weights,
-  letterTexts:(convId)=>letterReplyTexts(convId||activeConv()&&activeConv().id)
+  letterTexts:(convId)=>letterReplyTexts(convId||activeConv()&&activeConv().id),
+  shouldReloadForSystemTheme:(standalone,bootDark,nowDark)=>shouldReloadForSystemTheme(standalone,bootDark,nowDark),
+  bootSysDark:()=>bootSysDark
 };
 if(/[?&]test=1(?:&|$|#)/.test(location.search)){
   window.__rulesProbe.capture=(text,convId)=>captureInspiration(text,convId||activeConv()&&activeConv().id);

@@ -53,8 +53,9 @@ globalThis.__harness={
   append:(msg,conv)=>appendUserMessageDOM(msg,conv),
   screen:(v)=>{ui.screen=v;},
   appearance:()=>applyAppearance(),
+  statusBarStyleFor:(dark)=>statusBarStyleFor(dark),
+  shouldReloadForSystemTheme:(s,b,n)=>shouldReloadForSystemTheme(s,b,n),
   splashHide:()=>{const s=$('#splash');if(s)s.classList.add('hide');},
-  statusBarColor:(dark,splash,palId)=>statusBarColor(dark,splash,paletteById(palId)),
   html:(m)=>messageHTML(m),
   palettes:()=>PALETTES,
   normalize:()=>{state=normalize(state);return state;},
@@ -305,26 +306,75 @@ h.state().config.palette='not-a-palette';
 check('非法配色值归一化回退默认',h.normalize().config.palette==='default');
 check('设置页与样式表含配色入口',src.includes('data-act="palette-set"')&&fs.readFileSync('style.css','utf8').includes('.palette-grid'));
 
-/* ---- v217：iOS 独立 App 系统状态栏颜色跟随整体配色（透明栏 + 顶部色带）---- */
+/* ---- v225：状态栏按系统深浅色在启动时设置（深色 black / 浅色 default），不受网站主题影响 ---- */
 h.splashHide();
 h.state().config.theme='light';h.state().config.palette='default';h.appearance();
-check('v217 状态栏底色随所选配色变化并加深到白图标可读',
-  h.statusBarColor(false,false,'graypink')==='#846464'&&
-  h.statusBarColor(false,false,'beangreen')==='#5a6b61'&&
-  h.statusBarColor(false,false,'graypink')!==h.statusBarColor(false,false,'beangreen'));
-check('v217 开屏固定白底、暗色用页面底色、默认浅色用中性灰',
-  h.statusBarColor(false,true,'graypink')==='#ffffff'&&
-  h.statusBarColor(true,false,'graypink')==='#141414'&&
-  root.style['--status-bar-bg']==='#6b6b6b',root.style['--status-bar-bg']);
-h.state().config.theme='light';h.state().config.palette='clay';h.appearance();
-check('v217 applyAppearance 同步写入 --status-bar-bg 变量',root.style['--status-bar-bg']==='#785f53',root.style['--status-bar-bg']);
-check('v217 iOS 独立 App 切透明状态栏并启用顶部色带 DOM/CSS 接线完整',
-  /sb\.content=\(themedSB\|\|\(dark&&!splashVisible\)\)\?'black-translucent':'default'/.test(src)&&
-  src.includes("classList.toggle('statusbar-themed',themedSB)")&&
-  fs.readFileSync('index.html','utf8').includes('id="status-bar-fill"')&&
-  /#status-bar-fill\{[^}]*background:var\(--status-bar-bg/.test(cssText)&&
-  cssText.includes(':root.statusbar-themed #status-bar-fill{display:block}'));
-h.state().config.palette='default';h.appearance();
+check('v225 状态栏样式按系统深浅色映射：深色 black、浅色 default',
+  typeof h.statusBarStyleFor==='function'&&
+  h.statusBarStyleFor(true)==='black'&&
+  h.statusBarStyleFor(false)==='default'&&
+  h.statusBarStyleFor(true)!==h.statusBarStyleFor(false));
+const html225=fs.readFileSync('index.html','utf8');
+check('v225 index.html head 内联脚本在最早时机按系统偏好设定状态栏（iOS 启动即读）',
+  /<script>[\s\S]{0,600}?prefers-color-scheme: dark[\s\S]{0,300}?'black':'default'[\s\S]{0,200}?<\/script>/.test(html225)&&
+  html225.includes("apple-mobile-web-app-status-bar-style")&&
+  html225.indexOf("apple-mobile-web-app-status-bar-style")<html225.indexOf('<script src="app.js'));
+check('v225 app.js 有启动兜底调用、且绝不写 black-translucent',
+  src.includes('function statusBarStyleFor(dark){return dark?\'black\':\'default\';}')&&
+  src.includes('function setStatusBarBySystem()')&&
+  src.includes('setStatusBarBySystem(); /* v225')&&
+  !src.includes('black-translucent')&&!html225.includes('black-translucent'));
+/* applyAppearance 内不得出现任何状态栏操作——保证网站切主题不影响状态栏 */
+const appAppBlock=src.slice(src.indexOf('function applyAppearance()'),src.indexOf('------------------------------------------------------------------- sound'));
+check('v225 applyAppearance 完全不碰状态栏（网站主题切换不影响状态栏）',
+  !/status-bar|statusBar|setAttribute\('content'|black-translucent/.test(appAppBlock));
+check('v225 theme-color 维持静态双 media、无动态覆盖 meta',
+  html225.includes('<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">')&&
+  html225.includes('<meta name="theme-color" content="#141414" media="(prefers-color-scheme: dark)">')&&
+  !src.includes('syncThemeColor')&&!src.includes('themeOverrideMeta')&&
+  !src.includes('theme-override')&&!html225.includes('data-role="theme-override"'));
+check('v225 网页顶部色带/旧变量全清',
+  !html225.includes('id="status-bar-fill"')&&
+  !cssText.includes('status-bar-fill')&&
+  !cssText.includes('--sb-system')&&
+  !cssText.includes('--sb-tone')&&
+  !cssText.includes('--status-bar-bg')&&
+  !src.includes("setProperty('--sb-tone'")&&
+  !src.includes("setProperty('--status-bar-bg'")&&
+  !src.includes('statusbar-themed')&&!src.includes('statusBarMode')&&!src.includes('statusBarColor'));
+check('v225 applyAppearance 沿用 v210 配色映射（仅网站颜色随主题变）',
+  /root\.setProperty\('--bubble-mine',paletteDarken\(main,\.72\)\)/.test(src)&&
+  src.includes('applyPalette(dark)')&&
+  h.state().config.palette==='default');
+check('v225 保留 v211-v216 全部功能（其他不动）',
+  src.includes('stateLoaded')&&
+  src.includes('LETTER_THREAD_VERSION')&&
+  src.includes('migrateLettersToThreads')&&
+  src.includes('letterThreadDetailHTML')&&
+  typeof h.lettersReset==='function');
+
+/* ---- v226：iOS 主屏 App 系统深浅色变化时保存并 reload 一次，让 head 脚本重设状态栏 ---- */
+check('v226 重载判定：仅 iOS 独立 App + 系统偏好相对快照变化才触发',
+  h.shouldReloadForSystemTheme(true,false,true)===true&&
+  h.shouldReloadForSystemTheme(true,true,false)===true&&
+  h.shouldReloadForSystemTheme(true,false,false)===false&&
+  h.shouldReloadForSystemTheme(true,true,true)===false&&
+  h.shouldReloadForSystemTheme(false,false,true)===false&&
+  h.shouldReloadForSystemTheme(true,null,true)===false);
+check('v226 仅 iOS standalone 参与，普通浏览器/Android 不重载',
+  /function isIOSStandaloneApp\(\)\{[\s\S]{0,120}?navigator\.standalone===true/.test(src));
+check('v226 重载前先保存草稿并 flushSave，再 location.reload',
+  /function maybeReloadForSystemTheme\(\)\{[\s\S]{0,400}?saveLetterDraft\(\)[\s\S]{0,120}?flushSave\(\)[\s\S]{0,120}?location\.reload\(\)/.test(src));
+check('v226 挂接到系统主题 change 与回前台 visibilitychange 两处',
+  /onSystemThemeChange=\(\)=>\{markThemeSwitch\(\);syncSystemTheme\(\);maybeReloadForSystemTheme\(\);\}/.test(src)&&
+  /maybeReloadForSystemTheme\(\); \/\* v226：iOS 主屏 App 后台切了系统深浅色/.test(src));
+check('v226 重载后重建系统偏好快照避免循环重载',
+  /try\{bootSysDark=systemPrefersDark\(\);\}catch\(e\)\{\} \/\* v226/.test(src)&&
+  src.includes('let bootSysDark=null;'));
+check('v226 保留 v225 状态栏按系统深浅色设置（未回退）',
+  h.statusBarStyleFor(true)==='black'&&
+  h.statusBarStyleFor(false)==='default'&&
+  src.includes('setStatusBarBySystem(); /* v225'));
 
 const p=h.probe();
 check('只读探针方法可用',typeof p.consts==='function'&&typeof p.replyWeights==='function');
