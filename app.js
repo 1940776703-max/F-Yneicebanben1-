@@ -35,7 +35,9 @@
    v226 跟进：iOS 主屏 App 运行中切系统深浅色无法无痕改状态栏（meta 只在加载时读、iOS 不认 theme-color），
    故检测系统偏好相对启动快照变化、且仅 iOS 独立 App 时，保存数据后 reload 一次让 head 脚本重设 meta；
    普通浏览器/Android 不受影响。theme-color 维持静态双 media；v211-v216 的其它功能改动全部保留。
-   v227 新增：拼字字库实时搜索——按关键字过滤拼字字卡并高亮命中词，编辑/删除仍作用于原词；搜索词不写存档。 */
+   v227 新增：拼字字库实时搜索——按关键字过滤拼字字卡并高亮命中词，编辑/删除仍作用于原词；搜索词不写存档。
+   v228 修复：日历心情小记不再让不同联系人在同一时刻一起写入——每位联系人按序号整体错峰，
+   各用独立时刻表；单个定时器一次只写最早到点的那一位，写完重排下一位，时间戳自然分开。 */
 (function(){
 'use strict';
 
@@ -2292,7 +2294,10 @@ function systemDiaryText(convId){
 }
 /* 系统写一条日记到「对方」区：心情 emoji 与状态都从共用池随机，且严格遵守当天额度；
    系统只写 other 区，绝不改动用户 self 区的任何记录 */
-function writeSystemDiary(key,convId){
+/* 系统写一条日记到「对方」区：心情 emoji 与状态都从共用池随机，且严格遵守当天额度；
+   系统只写 other 区，绝不改动用户 self 区的任何记录。
+   v228：新增可选 atTs——由调度器传入该联系人的排定时刻，使写入时间戳真正分散；缺省仍用当前时间。 */
+function writeSystemDiary(key,convId,atTs){
   key=key||todayKey();
   convId=convId||diaryConvIds()[0]||null;
   if(!convId)return false;
@@ -2301,12 +2306,13 @@ function writeSystemDiary(key,convId){
   if(otherDiaryCount(key,convId)>=day.quota)return false;
   /* 硬间隔：距该联系人上一条系统记录不足 3 小时一律不写，定时器/回前台补写/跨天都同样受约束 */
   if(Date.now()-lastSystemDiaryTs(convId)<DIARY_MIN_GAP_MS)return false;
+  const ts=Number(atTs)>0?Number(atTs):Date.now();
   const statuses=(state.diaryStatuses&&state.diaryStatuses.length)?state.diaryStatuses:clone(DEFAULT_DIARY_STATUSES);
   day.entries.push({
     id:uid(),who:'other',convId:convId,
     emoji:DIARY_MOOD_EMOJIS[Math.floor(Math.random()*DIARY_MOOD_EMOJIS.length)],
     status:statuses[Math.floor(Math.random()*statuses.length)],
-    text:systemDiaryText(convId),ts:Date.now()
+    text:systemDiaryText(convId),ts:ts
   });
   saveState();
   if(ui.screen==='calendar')renderCalendar();
@@ -2318,23 +2324,43 @@ function ensureDiarySlots(day){
   if(!diarySlotsValid(day.slots,day.quota))day.slots=makeDiarySlots(day.quota);
   else day.slots=day.slots.slice().sort((a,b)=>a-b);
 }
-/* v109：系统小记按联系人分别记录。每天按共享的 slots 时刻，到点给每位尚未满额度、
-   且距各自上一条记录满 3 小时的联系人各写一条；调度只需覆盖“最靠近的下一个可写时刻”。 */
-function writeSystemDiaryForAll(key){
-  diaryConvIds().forEach(id=>writeSystemDiary(key,id));
+/* v228：不同联系人分别时间记录。
+   旧逻辑把 day.slots 当作全天共享时刻，定时器一到点就 forEach 给所有联系人各写一条，
+   于是所有联系人拿到同一个 Date.now()，日历上显示成「同时记录」。
+   新逻辑给每位联系人一份按序号错峰的独立时刻表（错峰 12 分钟，远小于 3 小时间隔，
+   不会破坏各联系人自身的写入节奏），调度器一次只处理「最早到点的那一位」，
+   写完立刻重排下一位——这样不同联系人的小记时间戳自然分开。 */
+const DIARY_CONV_STAGGER_MIN=12;
+function diarySlotsForConv(day,convId){
+  const base=(day.slots||[]).slice().sort((a,b)=>a-b);
+  const ids=diaryConvIds(),i=ids.indexOf(convId);
+  if(i<=0)return base;
+  /* 超过 89 位联系人时相位循环，避免错峰量超过 24 小时 */
+  const phase=((i%120)*DIARY_CONV_STAGGER_MIN)%1440;
+  return base.map(m=>(m+phase)%1440).sort((a,b)=>a-b);
 }
-function nextDiarySlotMs(day,afterMin){
-  const now=new Date();const nowMin=now.getHours()*60+now.getMinutes();
-  const future=day.slots.filter(min=>min>nowMin).sort((a,b)=>a-b);
-  if(!future.length)return 0;
-  const slotAt=new Date(now.getFullYear(),now.getMonth(),now.getDate(),Math.floor(future[0]/60),future[0]%60,0).getTime();
-  /* v189：每位联系人独立计算最早可写时刻，取所有仍未满额度联系人中的最小值。
-     旧逻辑对所有联系人取 max，只要第一位刚写过就把其他联系人一并推迟到 3 小时后。 */
-  const ids=diaryConvIds().filter(id=>otherDiaryCount(todayKey(),id)<day.quota);
-  if(!ids.length)return slotAt;
-  let next=Infinity;
-  ids.forEach(id=>{next=Math.min(next,Math.max(slotAt,lastSystemDiaryTs(id)+DIARY_MIN_GAP_MS));});
-  return next===Infinity?slotAt:next;
+/* 返回下一个应写入的事件 {convId, at}；没有则 null。at 为该联系人排定时刻的绝对毫秒。 */
+function nextDiaryEvent(day,key){
+  const now=new Date(),nowMin=now.getHours()*60+now.getMinutes();
+  const ids=diaryConvIds().filter(id=>otherDiaryCount(key,id)<day.quota);
+  if(!ids.length)return null;
+  let best=null;
+  ids.forEach(id=>{
+    const slots=diarySlotsForConv(day,id);
+    const future=slots.filter(min=>min>nowMin).sort((a,b)=>a-b);
+    if(!future.length)return;
+    const m=future[0];
+    const slotAt=new Date(now.getFullYear(),now.getMonth(),now.getDate(),Math.floor(m/60),m%60,0).getTime();
+    /* 该联系人距上一条仍需满 3 小时；此前 v189 的 min 取法保留在取全局最早的环节 */
+    const at=Math.max(slotAt,lastSystemDiaryTs(id)+DIARY_MIN_GAP_MS);
+    if(!best||at<best.at)best={convId:id,at:at};
+  });
+  return best;
+}
+/* 保留供回归与调度器使用：返回最早可写时刻（绝对毫秒） */
+function nextDiarySlotMs(day){
+  const ev=nextDiaryEvent(day,todayKey());
+  return ev?ev.at:0;
 }
 function scheduleDiaryWrites(){
   clearTimeout(ui.diaryTimer);ui.diaryTimer=null;ui.diaryNextAt=0;
@@ -2342,21 +2368,32 @@ function scheduleDiaryWrites(){
   const anyNeed=diaryConvIds().some(id=>otherDiaryCount(key,id)<day.quota);
   if(!anyNeed)return;
   ensureDiarySlots(day);
-  const next=nextDiarySlotMs(day);
-  if(!next)return;/* 今日剩余时刻已过，等 reconcile 补写，不再空转定时器 */
-  ui.diaryNextAt=next;
+  const ev=nextDiaryEvent(day,key);
+  if(!ev)return;/* 今日剩余时刻已过，等 reconcile 补写，不再空转定时器 */
+  ui.diaryNextAt=ev.at;
   ui.diaryTimer=setTimeout(()=>{
     ui.diaryTimer=null;ui.diaryNextAt=0;
-    writeSystemDiaryForAll(key);
+    /* v228：一次只写这一位联系人，并用其排定时刻作时间戳；随后立即重排下一位 */
+    writeSystemDiary(key,ev.convId,ev.at);
     scheduleDiaryWrites();
-  },Math.max(1000,next-Date.now()));
+  },Math.max(1000,ev.at-Date.now()));
 }
 function reconcileDiary(){
   const key=todayKey(),day=diaryDay(key);
   const now=new Date(),nowMin=now.getHours()*60+now.getMinutes();
   ensureDiarySlots(day);
-  /* 已到点的时刻补写；3 小时间隔（writeSystemDiary 内）与每人当天额度共同约束 */
-  day.slots.forEach(min=>{if(min<=nowMin)writeSystemDiaryForAll(key);});
+  /* v228：已到点的时刻按联系人分别补写——把每位联系人各自已过时刻整理成事件，
+     按排定时刻升序逐条写入，而不是一次 forEach 把所有联系人写在同一瞬间。 */
+  const due=[];
+  diaryConvIds().forEach(id=>{
+    if(otherDiaryCount(key,id)>=day.quota)return;
+    diarySlotsForConv(day,id).forEach(min=>{
+      if(min>nowMin)return;
+      const at=new Date(now.getFullYear(),now.getMonth(),now.getDate(),Math.floor(min/60),min%60,0).getTime();
+      due.push({convId:id,at:at});
+    });
+  });
+  due.sort((a,b)=>a.at-b.at).forEach(e=>writeSystemDiary(key,e.convId,e.at));
   scheduleDiaryWrites();
 }
 /* --------------------------------------------------------- notifications */
